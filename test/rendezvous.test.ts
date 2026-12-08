@@ -128,3 +128,29 @@ test('with nowhere to meet, the count says that all are failing', async () => {
 
   host.close();
 });
+
+test('whoever is told how things stand may throw, and nothing is left open or left untried for it', async () => {
+  const again = await relay(),
+    warnings: string[] = [];
+
+  let told = 0;
+
+  const host = signallerFor([trackers.url, `nostr+${again.url}`], {
+    reconnect: 50,
+  }).listen(topicFor(), async () => 'still answering', {
+    onWarning: (error) => warnings.push(error.message),
+    onStatus: () => {
+      told++;
+
+      throw new Error('thrown by whoever was told');
+    },
+  });
+
+  // It started, though the first telling threw, and went on being told.
+  await until(() => told >= 3);
+
+  assert.ok(warnings.includes('thrown by whoever was told'));
+
+  host.close();
+  await again.close();
+});

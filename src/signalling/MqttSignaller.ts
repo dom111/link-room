@@ -123,18 +123,17 @@ export class MqttSignaller implements Signaller {
 
     this.#logins = new Map(
       urls.map((address) => {
-        let url: URL;
+        let url: URL, login: Login;
 
         try {
           url = new URL(address);
+          login = {
+            username: decodeURIComponent(url.username),
+            password: decodeURIComponent(url.password),
+          };
         } catch {
           throw new TypeError(`"${address}" isn't a broker's address.`);
         }
-
-        const login = {
-          username: decodeURIComponent(url.username),
-          password: decodeURIComponent(url.password),
-        };
 
         // MQTT has no password without a name.
         if (login.password && !login.username) {
@@ -241,6 +240,7 @@ export class MqttSignaller implements Signaller {
             wire.send(packet(PUBLISH, text(topic), encoder.encode(payload))),
           // A broker that says no is left, and tried again later like one that dropped.
           refuse = (what: string): void => {
+            gone = true;
             events.onWarning?.(new Error(`${url} refused ${what}.`));
             wire.drop();
           };
@@ -281,7 +281,13 @@ export class MqttSignaller implements Signaller {
               return;
             }
 
-            pending = join(pending, new Uint8Array(data));
+            const bytes = join(pending, new Uint8Array(data));
+
+            // Where the next packet starts. What is left after the last whole one is kept for next time, in one
+            //  copy, however many packets there were.
+            let start = 0;
+
+            pending = new Uint8Array(0);
 
             while (!gone) {
               // The length of the rest, which is up to four bytes after the type.
@@ -289,10 +295,10 @@ export class MqttSignaller implements Signaller {
                 at = 1,
                 whole = false;
 
-              for (; at < pending.length && at <= 4; at++) {
-                length += (pending[at]! & 0x7f) * 128 ** (at - 1);
+              for (; start + at < bytes.length && at <= 4; at++) {
+                length += (bytes[start + at]! & 0x7f) * 128 ** (at - 1);
 
-                if (!(pending[at]! & 0x80)) {
+                if (!(bytes[start + at]! & 0x80)) {
                   whole = true;
                   at++;
 
@@ -301,20 +307,22 @@ export class MqttSignaller implements Signaller {
               }
 
               if (length > LONGEST || (!whole && at > 4)) {
-                pending = new Uint8Array(0);
+                gone = true;
 
                 throw new Error(`${url} sent a packet that makes no sense.`);
               }
 
-              if (!whole || pending.length < at + length) {
+              if (!whole || bytes.length < start + at + length) {
+                pending = bytes.slice(start);
+
                 return;
               }
 
-              const type = pending[0]! & 0xf0,
-                flags = pending[0]! & 0x0f,
-                body = pending.subarray(at, at + length);
+              const type = bytes[start]! & 0xf0,
+                flags = bytes[start]! & 0x0f,
+                body = bytes.subarray(start + at, start + at + length);
 
-              pending = pending.slice(at + length);
+              start += at + length;
 
               if (type === CONNACK) {
                 if (body[1] !== 0) {

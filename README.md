@@ -68,22 +68,22 @@ await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
 
 ## Options
 
-| Option             | On                     | Default            |                                                                   |
-| ------------------ | ---------------------- | ------------------ | ----------------------------------------------------------------- |
-| `appId`            | both                   | required           | Keeps your rooms apart from other applications' on one rendezvous |
-| `signaller`        | both                   | `signallerFor()`   | Where to meet                                                     |
-| `onStatus`         | both                   |                    | Told how many meeting places are connected, whenever that changes |
-| `rtcConfiguration` | both                   | public STUN        | Passed to `RTCPeerConnection`: `iceServers` for STUN and TURN     |
-| `codec`            | both                   | JSON               | How a message becomes bytes                                       |
-| `gatherTimeout`    | both                   | 4000 ms            | How long to wait for ICE candidates before sending what there is  |
-| `connectTimeout`   | both                   | 30 000 ms          | How long a connection may take once answered                      |
-| `secret`           | `hostRoom`, `joinRoom` | a new one, to host | The room                                                          |
-| `host`             | `joinRoom`             | required           | The id of the host's key, from the link                           |
-| `identity`         | `hostRoom`             | a new one          | The host's signing key: keep it for old links to go on working    |
-| `maxPeers`         | `hostRoom`             | no limit           | Later joiners get `RoomRefused`                                   |
-| `holdTimeout`      | `hostRoom`             | 10 000 ms          | How long a connection still being made keeps its place when full  |
-| `timeout`          | `joinRoom`             | 60 000 ms          | How long to look for the host before `RoomNotFound`               |
-| `signal`           | `joinRoom`             |                    | An `AbortSignal` to give up with                                  |
+| Option             | On                     | Default            |                                                                    |
+| ------------------ | ---------------------- | ------------------ | ------------------------------------------------------------------ |
+| `appId`            | both                   | required           | Keeps your rooms apart from other applications' on one rendezvous  |
+| `signaller`        | both                   | required           | Where to meet: `signallerFor()` for the public meeting places      |
+| `onStatus`         | both                   |                    | Told how the meeting places stand, at the start and at each change |
+| `rtcConfiguration` | both                   | public STUN        | Passed to `RTCPeerConnection`: `iceServers` for STUN and TURN      |
+| `codec`            | both                   | JSON               | How a message becomes bytes                                        |
+| `gatherTimeout`    | both                   | 4000 ms            | How long to wait for ICE candidates before sending what there is   |
+| `connectTimeout`   | both                   | 30 000 ms          | How long a connection may take once answered                       |
+| `secret`           | `hostRoom`, `joinRoom` | a new one, to host | The room                                                           |
+| `host`             | `joinRoom`             | required           | The id of the host's key, from the link                            |
+| `identity`         | `hostRoom`             | a new one          | The host's signing key: keep it for old links to go on working     |
+| `maxPeers`         | `hostRoom`             | no limit           | Later joiners get `RoomRefused`                                    |
+| `holdTimeout`      | `hostRoom`             | 10 000 ms          | How long a connection still being made keeps its place when full   |
+| `timeout`          | `joinRoom`             | 60 000 ms          | How long to look for the host before `RoomNotFound`                |
+| `signal`           | `joinRoom`             |                    | An `AbortSignal` to give up with                                   |
 
 `joinRoom` rejects with `RoomNotFound` (nobody answered), `ConnectionFailed` (the host answered, and the two networks
 wouldn't connect: some won't without a TURN server) or `RoomRefused`.
@@ -121,7 +121,8 @@ owners offer them for.
 
 A meeting place that can't be reached is an `onWarning` and no more, and it is tried again with a growing wait.
 `onStatus` says how they all stand, as `{ reachable, failing, total }`, when a room starts to listen or a joiner to
-look, and at each change. With `failing` equal to `total`, nobody new can find the room. Whoever is already in it
+look, and at each change, so its first call comes before `hostRoom` has resolved. With `failing` equal to `total`,
+nobody new can find the room. Whoever is already in it
 stays connected, as a meeting place is only used to get connected.
 
 `signallerFor()` brings in every kind. A page that wants one kind only can make that signaller itself, and a bundler

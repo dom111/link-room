@@ -60,6 +60,8 @@ const TAG = 'x',
   KIND = 21_717,
   // How many messages are remembered, so that one coming from several relays is taken once.
   SEEN = 256,
+  // Nothing sent here is anything like this long, so a longer message isn't read or remembered.
+  LONGEST = 64 * 1024,
   NAME = /^[0-9a-f]{16}$/,
   now = (): number => Math.floor(Date.now() / 1000),
   // The tag a room's events carry. The number is this wire format's version.
@@ -241,7 +243,6 @@ export class NostrSignaller implements Signaller {
                   { kinds: [KIND], [`#${TAG}`]: [tag] },
                 ])
               );
-              wire.up();
               sends.add(wire.send);
               opened(wire.send);
             },
@@ -259,6 +260,15 @@ export class NostrSignaller implements Signaller {
               }
 
               const [type, first, second, third] = parsed;
+
+              // A relay counts as a meeting place once it has said the subscription stands: `EOSE` is "that is all
+              //  there was", which for events that aren't kept comes at once.
+              if (
+                (type === 'EOSE' || type === 'EVENT') &&
+                first === subscription
+              ) {
+                wire.up();
+              }
 
               // A relay that won't keep the subscription is no use: it is left, and tried again later.
               if (type === 'CLOSED' && first === subscription) {
@@ -297,6 +307,7 @@ export class NostrSignaller implements Signaller {
               if (
                 kind !== KIND ||
                 typeof content !== 'string' ||
+                content.length > LONGEST ||
                 !Array.isArray(tags) ||
                 !tags.some(
                   (entry) =>

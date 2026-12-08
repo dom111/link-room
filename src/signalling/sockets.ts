@@ -58,12 +58,23 @@ export const keepOpen = (
 
   const status = (): void => {
       // What closes because the session was closed is nobody's news.
-      if (!closed) {
+      if (closed) {
+        return;
+      }
+
+      // Whoever is told may throw, and that mustn't stop a connection being counted or tried again.
+      try {
         onStatus?.({
           reachable,
           failing,
           total: urls.length,
         } satisfies SignallerStatus);
+      } catch (error) {
+        try {
+          onWarning?.(error as Error);
+        } catch {
+          // Nothing more can be done for it.
+        }
       }
     },
     closers = urls.map((url) => {
@@ -128,7 +139,24 @@ export const keepOpen = (
             mine.binaryType = 'arraybuffer';
           }
 
-          const live = (): boolean => !closed && socket === mine,
+          // Whether this socket is still the one in use. It stops being so as soon as it is given up, without
+          //  waiting to hear that it has closed, which a server may never say.
+          let dead = false;
+
+          const live = (): boolean => !closed && !dead && socket === mine,
+            lost = (): void => {
+              if (!live()) {
+                return;
+              }
+
+              dead = true;
+              clearTimeout(settled);
+              each.closed();
+              mine.close();
+              onWarning?.(new Error(`Lost the connection to ${url}.`));
+              count('failing');
+              retry();
+            },
             each = line(url, {
               send: (data) => {
                 if (live() && mine.readyState === 1) {
@@ -140,7 +168,7 @@ export const keepOpen = (
                   count('reachable');
                 }
               },
-              drop: () => mine.close(),
+              drop: lost,
             });
 
           current = each;
@@ -167,22 +195,11 @@ export const keepOpen = (
             } catch (error) {
               // Whatever is on the other end isn't speaking the protocol, so nothing more from it is read.
               onWarning?.(error as Error);
-              mine.close();
+              lost();
             }
           };
 
-          mine.onclose = (): void => {
-            clearTimeout(settled);
-            each.closed();
-
-            if (closed || socket !== mine) {
-              return;
-            }
-
-            onWarning?.(new Error(`Lost the connection to ${url}.`));
-            count('failing');
-            retry();
-          };
+          mine.onclose = lost;
 
           // A failure to connect closes the socket too, which is where it is handled.
           mine.onerror = (): void => {};

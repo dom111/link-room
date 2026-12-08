@@ -8,7 +8,7 @@ import type {
 /**
  * Several signallers used as one: a room listens through all of them, and a joiner offers through all of them, so
  * the two meet through whichever both can reach. The same offer may arrive more than once that way, which a room
- * expects.
+ * expects. `onStatus` adds up what each says, so a signaller that says nothing isn't in the count.
  */
 export class CombinedSignaller implements Signaller {
   #signallers: readonly Signaller[];
@@ -48,34 +48,55 @@ export class CombinedSignaller implements Signaller {
     start: (signaller: Signaller, events: SignallerEvents) => SignallingSession
   ): SignallingSession {
     const counts = new Map<Signaller, SignallerStatus>(),
-      tell = (): void =>
-        onStatus?.(
-          [...counts.values()].reduce(
-            (sum, { reachable, failing, total }) => ({
-              reachable: sum.reachable + reachable,
-              failing: sum.failing + failing,
-              total: sum.total + total,
-            }),
-            { reachable: 0, failing: 0, total: 0 }
-          )
-        );
+      // Whoever is told may throw, which mustn't leave sessions started with nobody to close them.
+      tell = (): void => {
+        try {
+          onStatus?.(
+            [...counts.values()].reduce(
+              (sum, { reachable, failing, total }) => ({
+                reachable: sum.reachable + reachable,
+                failing: sum.failing + failing,
+                total: sum.total + total,
+              }),
+              { reachable: 0, failing: 0, total: 0 }
+            )
+          );
+        } catch (error) {
+          try {
+            onWarning?.(error as Error);
+          } catch {
+            // Nothing more can be done for it.
+          }
+        }
+      };
 
     // Each says where it stands as it starts, so nothing is passed on until all have: a count of some of them
     //  would look like the whole.
     let started = false;
 
-    const sessions = this.#signallers.map((signaller) =>
-      start(signaller, {
-        onWarning,
-        onStatus: (status) => {
-          counts.set(signaller, status);
+    const sessions: SignallingSession[] = [];
 
-          if (started) {
-            tell();
-          }
-        },
-      })
-    );
+    try {
+      this.#signallers.forEach((signaller) =>
+        sessions.push(
+          start(signaller, {
+            onWarning,
+            onStatus: (status) => {
+              counts.set(signaller, status);
+
+              if (started) {
+                tell();
+              }
+            },
+          })
+        )
+      );
+    } catch (error) {
+      // One that won't start mustn't leave the ones before it running with nobody to close them.
+      sessions.forEach((session) => session.close());
+
+      throw error;
+    }
 
     started = true;
 

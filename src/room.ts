@@ -50,6 +50,7 @@ export type RoomOptions = {
   /**
    * Called as the room starts to listen or to look, and whenever how the signaller's meeting places stand changes.
    * With all of them failing, nobody new can find the room, though whoever is already connected stays so.
+   * The first call comes before `hostRoom` or `joinRoom` has resolved.
    */
   onStatus?: (status: SignallerStatus) => void;
   /** An `RTCPeerConnection` to use in place of the global one. */

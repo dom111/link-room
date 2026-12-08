@@ -159,3 +159,36 @@ test('an address that is no address, or has a password and no name, is turned do
     () => new MqttSignaller(['wss://name:secret@broker.example'])
   );
 });
+
+test('a broker that sends thousands of small packets at once is read in the time it takes to read them', async () => {
+  const fake = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+
+  await new Promise((resolve) => fake.on('listening', resolve));
+
+  // A megabyte of ping replies in one message, then the reply to the connection.
+  fake.on('connection', (socket) =>
+    socket.once('message', () => {
+      socket.send(
+        new Uint8Array(1 << 20).map((_, at) => (at % 2 ? 0x00 : 0xd0))
+      );
+      socket.send(Uint8Array.from([0x20, 0x02, 0x00, 0x05]));
+    })
+  );
+
+  const warnings: string[] = [],
+    started = Date.now(),
+    host = new MqttSignaller(
+      [`ws://127.0.0.1:${(fake.address() as { port: number }).port}`],
+      { reconnect: 60_000 }
+    ).listen(topicFor(), async () => null, {
+      onWarning: (error) => warnings.push(error.message),
+    });
+
+  await until(() => warnings.some((text) => text.includes('refused')));
+
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+
+  host.close();
+  fake.clients.forEach((client) => client.terminate());
+  await new Promise((resolve) => fake.close(resolve));
+});
