@@ -9,7 +9,20 @@ export type SignallingSession = {
   close(): void;
 };
 
+/**
+ * How a signaller's meeting places stand. `reachable` are connected, `failing` could not be reached or have dropped
+ * and are being tried again, and the rest of `total` are being tried for the first time. With `failing` equal to
+ * `total`, nobody new can find the room.
+ */
+export type SignallerStatus = {
+  reachable: number;
+  failing: number;
+  total: number;
+};
+
 export type SignallerEvents = {
+  /** Called when a session starts and whenever how its meeting places stand changes. */
+  onStatus?: (status: SignallerStatus) => void;
   /** Something went wrong that the signaller carries on from: a rendezvous that can't be reached, say. */
   onWarning?: (error: Error) => void;
 };

@@ -1,18 +1,32 @@
 {
   "name": "link-room",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rooms between browsers over WebRTC data channels, joined by a link, with no server to run.",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./transport": "./src/transport.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./transport": {
+      "types": "./dist/transport.d.ts",
+      "default": "./dist/transport.js"
+    }
   },
   "files": [
-    "src"
+    "dist"
   ],
+  "sideEffects": false,
   "scripts": {
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node --test \"test/*.test.ts\"",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test",
+    "live": "node tools/live.ts",
+    "format": "prettier --write README.md \"src/**/*.ts\" \"test/**/*.ts\" \"tools/**/*.ts\""
   },
   "repository": {
     "type": "git",
@@ -25,9 +39,16 @@
     "rooms"
   ],
   "license": "MIT",
+  "dependencies": {
+    "@noble/secp256k1": "^3.3.0"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "aedes": "^1.2.0",
     "bittorrent-tracker": "^11.2.1",
-    "typescript": "~5.9.3"
+    "prettier": "^3.10.2",
+    "typescript": "~5.9.3",
+    "ws": "^8.23.1"
   }
 }

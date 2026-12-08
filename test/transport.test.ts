@@ -45,7 +45,10 @@ test('requests on one channel each get their own reply, whatever order they are 
 
   asked.reverse().forEach(([text, id]) => host.reply('slow', `re ${text}`, id));
 
-  assert.deepEqual(await Promise.all([first, second]), ['re first', 're second']);
+  assert.deepEqual(await Promise.all([first, second]), [
+    're first',
+    're second',
+  ]);
 });
 
 test('both sides may ask on the same channel at once', async () => {
@@ -80,7 +83,10 @@ test('a request fails when its handler throws, when nothing answers it, and when
   });
 
   await assert.rejects(guest.request('nobody', null), /Nothing answers/);
-  await assert.rejects(guest.request('slow', 'late', { timeout: 10 }), /in time/);
+  await assert.rejects(
+    guest.request('slow', 'late', { timeout: 10 }),
+    /in time/
+  );
 
   const waiting = guest.request('slow', 'never');
 

@@ -75,8 +75,20 @@ test('only the host a link names signs what a joiner will believe', async () => 
   assert.ok(await verify(id, signed, ['offer', 'answer']));
   // Something else signed, another key's signature, and another key passed off under the host's name.
   assert.ok(!(await verify(id, signed, ['offer', 'another answer'])));
-  assert.ok(!(await verify(id, await sign(other, ['offer', 'answer']), ['offer', 'answer'])));
-  assert.ok(!(await verify(id, { ...signed, key: (await sign(other, 1)).key }, ['offer', 'answer'])));
+  assert.ok(
+    !(await verify(id, await sign(other, ['offer', 'answer']), [
+      'offer',
+      'answer',
+    ]))
+  );
+  assert.ok(
+    !(await verify(id, { ...signed, key: (await sign(other, 1)).key }, [
+      'offer',
+      'answer',
+    ]))
+  );
   assert.ok(!(await verify(id, undefined, ['offer', 'answer'])));
-  assert.ok(!(await verify(id, { key: '!', signature: '!' }, ['offer', 'answer'])));
+  assert.ok(
+    !(await verify(id, { key: '!', signature: '!' }, ['offer', 'answer']))
+  );
 });

@@ -3,29 +3,28 @@
 Rooms between browsers, joined by a link, over WebRTC data channels. One page hosts; the others join it and get a
 connection straight to the host. There is no server to run.
 
-It isn't on npm yet. Until it is, depend on the repository (`npm install github:dom111/link-room`). The source is
-TypeScript and is what the package exports, so use a bundler or a runtime that takes TypeScript as it is.
+```bash
+npm install link-room
+```
 
 It is written for browsers. It runs in Node too if you pass in an `RTCPeerConnection`, which has only been tried with
 `node-datachannel`. The first game built on it is [js-shithead](https://github.com/dom111/js-shithead).
 
 ```ts
 import {
-  TrackerSignaller,
   hostRoom,
   joinRoom,
-  publicTrackers,
   readRoomLink,
   roomLink,
+  signallerFor,
 } from 'link-room';
 import { Transport } from 'link-room/transport';
-
-const signaller = new TrackerSignaller(publicTrackers);
 
 // The host
 const room = await hostRoom({
   appId: 'my-game',
-  signaller,
+  // The public meeting places. See "Where to meet".
+  signaller: signallerFor(),
   onPeer: (peer) => {
     const transport = new Transport(peer);
 
@@ -38,7 +37,12 @@ showToPlayer(roomLink(location.href, { secret: room.secret, host: room.host }));
 // Whoever opens the link
 const { secret, host: hostId } = readRoomLink(location.href)!,
   host = new Transport(
-    await joinRoom({ appId: 'my-game', secret, host: hostId, signaller })
+    await joinRoom({
+      appId: 'my-game',
+      secret,
+      host: hostId,
+      signaller: signallerFor(),
+    })
   );
 
 await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
@@ -48,9 +52,9 @@ await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
 
 - **The link** carries a random secret in its fragment, which is never sent to the page's server. A topic to meet
   under and an encryption key are derived from it with HKDF.
-- **A signaller** carries one message each way so the two browsers can connect. `TrackerSignaller` uses WebTorrent
-  WebSocket trackers, public or your own (`npx bittorrent-tracker --ws`); `BroadcastChannelSignaller` reaches other tabs
-  of the same browser, for trying things out. Anything with `listen` and `offer` can stand in.
+- **A signaller** carries one message each way so the two browsers can connect. It meets the other side at public
+  services that anyone may use, of more than one kind, so that a kind being down or filtered out doesn't stop a room
+  being found (see [Where to meet](#where-to-meet)). Anything with `listen` and `offer` can stand in.
 - **Offers and answers are sealed** with the link's key before a signaller sees them, so it can't read them or swap
   the keys in them, and needn't be trusted.
 - **The host signs its answers** with a key of its own, which the link names. Everyone the link was given to has the
@@ -67,7 +71,8 @@ await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
 | Option             | On                     | Default            |                                                                    |
 | ------------------ | ---------------------- | ------------------ | ------------------------------------------------------------------ |
 | `appId`            | both                   | required           | Keeps your rooms apart from other applications' on one rendezvous  |
-| `signaller`        | both                   | required           | Where to meet                                                      |
+| `signaller`        | both                   | required           | Where to meet: `signallerFor()` for the public meeting places      |
+| `onStatus`         | both                   |                    | Told how the meeting places stand, at the start and at each change |
 | `rtcConfiguration` | both                   | public STUN        | Passed to `RTCPeerConnection`: `iceServers` for STUN and TURN      |
 | `codec`            | both                   | JSON               | How a message becomes bytes                                        |
 | `gatherTimeout`    | both                   | 4000 ms            | How long to wait for ICE candidates before sending what there is   |
@@ -83,6 +88,49 @@ await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
 `joinRoom` rejects with `RoomNotFound` (nobody answered), `ConnectionFailed` (the host answered, and the two networks
 wouldn't connect: some won't without a TURN server) or `RoomRefused`.
 
+## Where to meet
+
+The host and a joiner need one meeting place in common, and a room uses several at once. Each is one line of text,
+so a list of them can be kept in a setting or put in a link:
+
+| Address                          | Kind                                                              | Class                       |
+| -------------------------------- | ----------------------------------------------------------------- | --------------------------- |
+| `wss://tracker.example`          | A WebTorrent WebSocket tracker (`npx bittorrent-tracker --ws`)    | `TrackerSignaller`          |
+| `nostr+wss://relay.example`      | A [Nostr](https://github.com/nostr-protocol/nips) relay           | `NostrSignaller`            |
+| `mqtt+wss://broker.example/mqtt` | An MQTT broker, over WebSockets                                   | `MqttSignaller`             |
+| `local`                          | Other pages of the same origin in the same browser, for trying it | `BroadcastChannelSignaller` |
+
+```ts
+import { publicMqttBrokers, signallerFor } from 'link-room';
+
+// The default: public trackers and public Nostr relays.
+signallerFor();
+
+// Your own choice, of any kinds.
+signallerFor([
+  'wss://tracker.example',
+  'nostr+wss://relay.example',
+  ...publicMqttBrokers.map((url) => `mqtt+${url}`),
+]);
+```
+
+`publicRendezvous` is `publicTrackers` and `publicNostrRelays`. Nobody promises any of them stays up, which is why
+there are several, and each passed an offer and its answer when the list was made. `publicMqttBrokers` are brokers
+their owners open to anyone for testing: they work, and they aren't among the defaults because that is all their
+owners offer them for.
+
+A meeting place that can't be reached is an `onWarning` and no more, and it is tried again with a growing wait.
+`onStatus` says how they all stand, as `{ reachable, failing, total }`, when a room starts to listen or a joiner to
+look, and at each change, so its first call comes before `hostRoom` has resolved. With `failing` equal to `total`,
+nobody new can find the room. Whoever is already in it
+stays connected, as a meeting place is only used to get connected.
+
+`signallerFor()` brings in every kind. A page that wants one kind only can make that signaller itself, and a bundler
+then leaves the others out.
+
+None of them is trusted with anything. They see a topic derived from the link's secret and messages sealed with its
+key, and the addresses of whoever connects to them.
+
 ## What it doesn't do
 
 - **Get through every NAT.** With STUN alone some pairs of networks can't connect. Give it a TURN server if you have
@@ -96,8 +144,8 @@ wouldn't connect: some won't without a TURN server) or `RoomRefused`.
   up, tens of seconds later. Send your own heartbeat if that matters.
 - **Connect joiners to each other.** It is a star, with the host in the middle.
 
-The reasoning, with its sources, is in
-[civ-clone/web-renderer's `docs/network-play.md`](https://github.com/civ-clone/web-renderer/blob/main/docs/network-play.md).
+The reasoning, with its sources, is written up for [civ.one](https://civ.one), the game it was made for, in
+[civ-clone/web-renderer#1755](https://github.com/civ-clone/web-renderer/pull/1755).
 
 ## Working on it
 
@@ -107,4 +155,5 @@ npm run typecheck
 npm test
 ```
 
-The tests need Node 24 or later, which runs the TypeScript as it is.
+The tests need Node 24 or later, which runs the TypeScript as it is. They run a tracker, a relay and a broker of
+their own, and never reach a public one. `npm run build` writes the JavaScript that is published to `dist`.
