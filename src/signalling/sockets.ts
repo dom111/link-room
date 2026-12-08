@@ -1,4 +1,5 @@
 import type {
+  MeetingPlace,
   SignallerEvents,
   SignallingSession,
   SignallerStatus,
@@ -35,6 +36,8 @@ export type SocketOptions = {
   reconnect: number;
   protocols?: string | string[];
   binary?: boolean;
+  /** What goes before each address to say what kind of meeting place it is, as `signallerFor` reads them. */
+  prefix?: string;
 };
 
 // How long a connection has to last before the next wait starts from the beginning again. A server that takes a
@@ -48,6 +51,7 @@ export const keepOpen = (
     reconnect,
     protocols,
     binary = false,
+    prefix = '',
   }: SocketOptions,
   { onWarning, onStatus }: SignallerEvents,
   line: (url: string, wire: Wire) => Line
@@ -55,6 +59,11 @@ export const keepOpen = (
   let closed = false,
     reachable = 0,
     failing = 0;
+
+  const places: MeetingPlace[] = urls.map((url) => ({
+    address: `${prefix}${url}`,
+    state: 'trying',
+  }));
 
   const status = (): void => {
       // What closes because the session was closed is nobody's news.
@@ -68,6 +77,7 @@ export const keepOpen = (
           reachable,
           failing,
           total: urls.length,
+          places: places.map((place) => ({ ...place })),
         } satisfies SignallerStatus);
       } catch (error) {
         try {
@@ -77,7 +87,7 @@ export const keepOpen = (
         }
       }
     },
-    closers = urls.map((url) => {
+    closers = urls.map((url, index) => {
       let socket: WebSocket | null = null,
         timer: ReturnType<typeof setTimeout> | undefined,
         settled: ReturnType<typeof setTimeout> | undefined,
@@ -100,6 +110,7 @@ export const keepOpen = (
           }
 
           counted = as;
+          places[index]!.state = as;
 
           if (as === 'reachable') {
             reachable++;

@@ -37,7 +37,13 @@ export type RoomLinkDetails = {
   host: string;
   // Where to meet, when it isn't where the page would look by itself: rendezvous addresses, in the order to try.
   via: string[];
+  // What the page that made the link can do: 1 for the first release, which said nothing of it. A joiner told of a
+  //  later one (`joinRoom`'s `version`) won't be talked down to the first release's ways by somebody in between.
+  version: number;
 };
+
+/** What links made by this release say of their host. */
+export const LINK_VERSION = 2;
 
 /**
  * The link to a room: `page` with the secret, and any rendezvous addresses that differ from the page's defaults, in
@@ -45,15 +51,29 @@ export type RoomLinkDetails = {
  */
 export const roomLink = (
   page: string | URL,
-  { secret, host, via = [] }: { secret: string; host: string; via?: string[] },
+  {
+    secret,
+    host,
+    via = [],
+    version = LINK_VERSION,
+  }: { secret: string; host: string; via?: string[]; version?: number },
   parameter: string = 'room'
 ): string => {
+  if (['v', 'via'].includes(parameter)) {
+    throw new TypeError(`A room link uses "${parameter}" for something else.`);
+  }
+
   const url = new URL(page),
     fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
 
   fragment.set(parameter, `${secret}.${host}`);
   fragment.delete('via');
   via.forEach((address) => fragment.append('via', address));
+  fragment.delete('v');
+
+  if (version > 1) {
+    fragment.set('v', String(version));
+  }
 
   url.hash = fragment.toString();
 
@@ -72,7 +92,14 @@ export const readRoomLink = (
     return null;
   }
 
-  return { secret, host, via: fragment.getAll('via') };
+  const version = Number(fragment.get('v') ?? 1);
+
+  return {
+    secret,
+    host,
+    via: fragment.getAll('via'),
+    version: Number.isInteger(version) && version >= 1 ? version : 1,
+  };
 };
 
 export type RoomKeys = {
@@ -193,6 +220,64 @@ export type HostIdentity = CryptoKeyPair;
 
 export const createHostIdentity = (): Promise<HostIdentity> =>
   crypto.subtle.generateKey(SIGNING, false, ['sign', 'verify']);
+
+// A member's identity.
+//
+// A peer is a connection, and a connection that breaks is gone: whoever comes back is a new peer. A member is who is
+// at the other end, across connections. It is a signing key like the host's, kept by the page that joins, and the
+// room knows a member by the hash of its public half. An offer made as a member is signed with that key, over the
+// offer's own description, fingerprint and all, so the signature is of no use on any other connection.
+
+/** A key pair that says who a joiner is from one connection to the next. Keep it to come back as the same member. */
+export type MemberIdentity = CryptoKeyPair;
+
+/** What `exportMemberIdentity` gives: plain data, to keep wherever the page keeps things. */
+export type StoredIdentity = { publicKey: JsonWebKey; privateKey: JsonWebKey };
+
+export const createMemberIdentity = (): Promise<MemberIdentity> =>
+  crypto.subtle.generateKey(SIGNING, true, ['sign', 'verify']);
+
+export const exportMemberIdentity = async ({
+  publicKey,
+  privateKey,
+}: MemberIdentity): Promise<StoredIdentity> => ({
+  publicKey: await crypto.subtle.exportKey('jwk', publicKey),
+  privateKey: await crypto.subtle.exportKey('jwk', privateKey),
+});
+
+export const importMemberIdentity = async ({
+  publicKey,
+  privateKey,
+}: StoredIdentity): Promise<MemberIdentity> => ({
+  publicKey: await crypto.subtle.importKey('jwk', publicKey, SIGNING, true, [
+    'verify',
+  ]),
+  privateKey: await crypto.subtle.importKey('jwk', privateKey, SIGNING, true, [
+    'sign',
+  ]),
+});
+
+/** The name a room knows a member by: the first 128 bits of the SHA-256 of the public half of its key. */
+export const memberIdOf = (identity: MemberIdentity): Promise<string> =>
+  hostIdOf(identity);
+
+/** The id of the key that signed `value`, or `null` when `signed` isn't a signature of it. */
+export const signerOf = async (
+  signed: Partial<Signed> | undefined,
+  value: unknown
+): Promise<string | null> => {
+  try {
+    if (typeof signed?.key !== 'string') {
+      return null;
+    }
+
+    const id = await idOfKey(fromBase64Url(signed.key));
+
+    return (await verify(id, signed, value)) ? id : null;
+  } catch {
+    return null;
+  }
+};
 
 const publicKeyOf = async ({ publicKey }: HostIdentity): Promise<Uint8Array> =>
   new Uint8Array(await crypto.subtle.exportKey('raw', publicKey));

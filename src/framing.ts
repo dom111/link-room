@@ -11,6 +11,11 @@ import { Listeners, jsonCodec } from './pipe.ts';
 //
 // `send` on a data channel only queues: a large message would otherwise be buffered whole, and a channel whose buffer
 // overflows is closed. Frames wait here until the channel's buffer has drained (`bufferedamountlow`).
+//
+// A third kind of frame carries nothing of a message: it is for whoever owns the pipe to say something to the other
+// end about the connection itself, such as "are you there". It goes ahead of whatever is waiting, so that a long
+// message on its way out doesn't look like silence. The first release didn't know of it and would take one for part
+// of a message, so it is only sent once both ends have said they know it (`control`).
 
 /** The part of `RTCDataChannel` this needs, which a test can stand in for. */
 export interface DataChannelLike {
@@ -27,6 +32,7 @@ export const maximumFrame = 16 * 1024;
 
 const MORE = 0,
   END = 1,
+  CONTROL = 2,
   // What holding one received frame is counted as, over its bytes.
   FRAME_COST = 64;
 
@@ -38,6 +44,8 @@ export type FramedPipeOptions = {
   highWaterMark?: number;
   /** The largest message accepted, in bytes: a peer that sends more, or never ends a message, is cut off. */
   maximumMessage?: number;
+  /** Whether the other end knows control frames, so that they may be sent. */
+  control?: boolean;
 };
 
 export class FramedPipe implements MessagePipe {
@@ -53,6 +61,9 @@ export class FramedPipe implements MessagePipe {
   #allowance: number;
   #messages: Listeners<[unknown]> = new Listeners();
   #closes: Listeners<[]> = new Listeners();
+  #controls: Listeners<[Uint8Array]> = new Listeners();
+  #activity: Listeners<[]> = new Listeners();
+  #control: boolean;
   #closed = false;
 
   constructor(
@@ -62,6 +73,7 @@ export class FramedPipe implements MessagePipe {
       frame = maximumFrame,
       highWaterMark = 1024 * 1024,
       maximumMessage = 16 * 1024 * 1024,
+      control = false,
     }: FramedPipeOptions = {}
   ) {
     if (!(frame >= 2)) {
@@ -75,6 +87,7 @@ export class FramedPipe implements MessagePipe {
     this.#codec = codec;
     this.#frame = frame;
     this.#highWaterMark = highWaterMark;
+    this.#control = control;
 
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = Math.floor(highWaterMark / 4);
@@ -122,6 +135,57 @@ export class FramedPipe implements MessagePipe {
     this.#pump();
   }
 
+  /** How much is waiting to go, here and in the channel's own buffer, in bytes. */
+  get buffered(): number {
+    return (
+      this.#queue.reduce((total, frame) => total + frame.byteLength, 0) +
+      this.#channel.bufferedAmount
+    );
+  }
+
+  /** Whether control frames may be sent: both ends know them. */
+  get control(): boolean {
+    return this.#control;
+  }
+
+  /**
+   * Sends a few bytes about the connection itself, ahead of any message that is waiting. `false` when it couldn't be
+   * sent: the other end doesn't know control frames, or the channel isn't open.
+   */
+  sendControl(payload: Uint8Array): boolean {
+    if (
+      !this.#control ||
+      this.#closed ||
+      this.#channel.readyState !== 'open' ||
+      payload.length > this.#frame - 1
+    ) {
+      return false;
+    }
+
+    const frame = new Uint8Array(payload.length + 1);
+
+    frame[0] = CONTROL;
+    frame.set(payload, 1);
+
+    try {
+      this.#channel.send(frame.buffer);
+    } catch {
+      return false;
+    }
+
+    return true;
+  }
+
+  /** Called with each control frame's bytes. */
+  onControl(handler: (payload: Uint8Array) => void): Disposer {
+    return this.#controls.add(handler);
+  }
+
+  /** Called whenever anything at all arrives, which is how the other end is known to be there. */
+  onActivity(handler: () => void): Disposer {
+    return this.#activity.add(handler);
+  }
+
   onMessage(handler: (message: unknown) => void): Disposer {
     return this.#messages.add(handler);
   }
@@ -164,6 +228,15 @@ export class FramedPipe implements MessagePipe {
     }
 
     const frame = new Uint8Array(data);
+
+    this.#activity.emit();
+
+    // Never part of a message, whether or not this end sends them.
+    if (frame[0] === CONTROL) {
+      this.#controls.emit(frame.subarray(1));
+
+      return;
+    }
 
     // A frame that carries nothing and ends nothing is only there to be counted, so it isn't kept.
     if (frame.length === 1 && frame[0] !== END) {

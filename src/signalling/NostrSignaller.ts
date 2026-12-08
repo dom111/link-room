@@ -227,7 +227,11 @@ export class NostrSignaller implements Signaller {
       publish = (data: string): void => sends.forEach((send) => send(data)),
       session = keepOpen(
         this.#urls,
-        { WebSocket: this.#WebSocket, reconnect: this.#reconnect },
+        {
+          WebSocket: this.#WebSocket,
+          reconnect: this.#reconnect,
+          prefix: 'nostr+',
+        },
         events,
         (url, wire) => {
           const subscription = hex(crypto.getRandomValues(new Uint8Array(8)));

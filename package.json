@@ -1,6 +1,6 @@
 {
   "name": "link-room",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rooms between browsers over WebRTC data channels, joined by a link, with no server to run.",
   "type": "module",
   "main": "./dist/index.js",

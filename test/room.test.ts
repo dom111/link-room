@@ -7,13 +7,19 @@ import {
   RoomNotFound,
   RoomRefused,
   createHostIdentity,
+  createMemberIdentity,
+  exportMemberIdentity,
+  importMemberIdentity,
+  memberIdOf,
   createRoomSecret,
   deriveRoomKeys,
+  hostIdOf,
   hostRoom,
   joinRoom,
   seal,
   sign,
   unseal,
+  verify,
 } from '../src/index.ts';
 import type { Peer } from '../src/index.ts';
 
@@ -31,9 +37,18 @@ class FakeChannel extends EventTarget {
   bufferedAmount = 0;
   bufferedAmountLowThreshold = 0;
   other: FakeChannel | null = null;
+  // Whether what is sent goes nowhere, as from a machine that has gone without saying so.
+  static silent = false;
+  sent = 0;
 
   send(data: ArrayBuffer): void {
     const other = this.other!;
+
+    this.sent++;
+
+    if (FakeChannel.silent) {
+      return;
+    }
 
     queueMicrotask(() =>
       other.dispatchEvent(Object.assign(new Event('message'), { data }))
@@ -524,5 +539,483 @@ test('an offer that arrives by two routes makes one connection, and the room say
   assert.equal(counts.at(-1), '2/2');
 
   host.close();
+  room.close();
+});
+
+const hexOf = (bytes: Uint8Array): string =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''),
+  // An offer put to a room by hand, and what the room said back, unsealed.
+  //  `null` when it said nothing in the time given.
+  put = async (
+    appId: string,
+    secret: string,
+    offer: object,
+    wait?: number
+  ): Promise<any> => {
+    const { topic, key } = await deriveRoomKeys(appId, secret),
+      channel = new BroadcastChannel(`link-room:${hexOf(topic)}`),
+      answer = new Promise<string | null>((resolve) => {
+        if (wait !== undefined) {
+          setTimeout(() => resolve(null), wait);
+        }
+
+        channel.onmessage = ({ data }): void => {
+          if (data?.kind === 'answer' && data.to === 'by-hand') {
+            resolve(data.answer);
+          }
+        };
+      });
+
+    channel.postMessage({
+      kind: 'offer',
+      from: 'by-hand',
+      offer: await seal(key, 'offer', offer),
+    });
+
+    const said = await answer,
+      unsealed = said === null ? null : await unseal(key, 'answer', said);
+
+    channel.close();
+
+    return unsealed;
+  },
+  quick = { heartbeat: 20, unsteadyAfter: 80, lostAfter: 400 };
+
+test('each end knows how long the other takes to answer, and when it has gone quiet, come back, and gone for good', async () => {
+  const peers: Peer[] = [],
+    room = await hostRoom({
+      ...options('health'),
+      ...quick,
+      onPeer: (peer) => peers.push(peer),
+    }),
+    host = await joinRoom({
+      ...options('health'),
+      ...quick,
+      secret: room.secret,
+      host: room.host,
+    }),
+    states: string[] = [];
+
+  await tick(120);
+
+  const [guest] = peers;
+
+  host.onState((state) => states.push(`host ${state}`));
+  guest.onState((state) => states.push(`guest ${state}`));
+
+  assert.equal(host.state, 'connected');
+  assert.equal(guest.state, 'connected');
+  assert.equal(typeof host.latency, 'number');
+  assert.equal(typeof guest.latency, 'number');
+  assert.deepEqual(await host.quality(), {
+    state: 'connected',
+    latency: host.latency,
+    buffered: 0,
+    // The stand-in connection has nothing to say about its route.
+    route: null,
+  });
+
+  // Nothing gets through either way, and nothing says so.
+  FakeChannel.silent = true;
+  await tick(200);
+
+  assert.deepEqual(states.sort(), ['guest unsteady', 'host unsteady']);
+  assert.equal(room.peers.size, 1);
+
+  FakeChannel.silent = false;
+  await tick(100);
+
+  assert.equal(host.state, 'connected');
+  assert.equal(guest.state, 'connected');
+
+  FakeChannel.silent = true;
+  await tick(700);
+  FakeChannel.silent = false;
+
+  assert.equal(host.state, 'closed');
+  assert.equal(guest.state, 'closed');
+  assert.ok(host.closed);
+  assert.equal(room.peers.size, 0);
+  assert.equal(states.at(-1)!.split(' ')[1], 'closed');
+
+  room.close();
+});
+
+test('nothing is asked of a peer when asking is turned off, and a quiet one is not taken for gone', async () => {
+  const peers: Peer[] = [],
+    off = { heartbeat: 0, unsteadyAfter: 30, lostAfter: 60 },
+    room = await hostRoom({
+      ...options('no-heartbeat'),
+      ...off,
+      onPeer: (peer) => peers.push(peer),
+    }),
+    host = await joinRoom({
+      ...options('no-heartbeat'),
+      ...off,
+      secret: room.secret,
+      host: room.host,
+    });
+
+  await tick(200);
+
+  assert.equal(host.state, 'connected');
+  assert.equal(peers[0].state, 'connected');
+  assert.equal(host.latency, null);
+
+  host.close();
+  room.close();
+});
+
+test('a member that comes back takes its own place, in a full room too, and nobody else can', async () => {
+  const peers: Peer[] = [],
+    closed: string[] = [],
+    identity = await createMemberIdentity(),
+    // Kept as a page would keep it, and read back.
+    kept = await importMemberIdentity(
+      JSON.parse(JSON.stringify(await exportMemberIdentity(identity)))
+    ),
+    member = await memberIdOf(identity),
+    room = await hostRoom({
+      ...options('members'),
+      maxPeers: 1,
+      onPeer: (peer) => {
+        peers.push(peer);
+        peer.onClose(() => closed.push(peer.id));
+      },
+    }),
+    joining = { ...options('members'), secret: room.secret, host: room.host },
+    first = await joinRoom({ ...joining, identity });
+
+  await tick();
+
+  assert.equal(first.member, member);
+  assert.equal(peers[0].member, member);
+
+  // A stranger, and another member, are told the room is full.
+  await assert.rejects(joinRoom(joining), RoomRefused);
+  await assert.rejects(
+    joinRoom({ ...joining, identity: await createMemberIdentity() }),
+    RoomRefused
+  );
+  assert.equal(room.peers.size, 1);
+
+  // The member's first connection is still there as far as the host knows, and it gets in all the same.
+  const second = await joinRoom({ ...joining, identity: kept });
+
+  await tick();
+
+  assert.equal(peers.length, 2);
+  assert.equal(peers[1].member, member);
+  assert.notEqual(peers[1].id, peers[0].id);
+  // The old one was closed before the new one was handed over, at both ends.
+  assert.deepEqual(closed, [peers[0].id]);
+  assert.ok(first.closed);
+  assert.ok(!second.closed);
+  assert.deepEqual([...room.peers], [peers[1]]);
+
+  const heard: unknown[] = [];
+
+  peers[1].onMessage((message) => heard.push(message));
+  second.send('back');
+  await tick();
+
+  assert.deepEqual(heard, ['back']);
+
+  second.close();
+  room.close();
+});
+
+test('an offer signed as a member by somebody else, or for another connection, is refused', async () => {
+  const peers: Peer[] = [],
+    room = await hostRoom({
+      ...options('forged'),
+      onPeer: (peer) => peers.push(peer),
+    }),
+    member = await createMemberIdentity(),
+    answer = await put('forged', room.secret, {
+      v: 1,
+      id: 'forged',
+      sdp: 'nowhere',
+      features: ['control'],
+      // A real signature by the member, of another connection's offer.
+      member: await sign(member, [
+        'link-room member',
+        room.host,
+        'theirs',
+        'elsewhere',
+      ]),
+    }),
+    passed = await put('forged', room.secret, {
+      v: 1,
+      id: 'passed-on',
+      sdp: 'nowhere',
+      features: ['control'],
+      // And one of this very offer, made for the host of another room and passed on by that host.
+      member: await sign(member, [
+        'link-room member',
+        await hostIdOf(await createHostIdentity()),
+        'passed-on',
+        'nowhere',
+      ]),
+    });
+
+  assert.equal(answer.refused, 'identity');
+  assert.equal(answer.sdp, undefined);
+  assert.equal(passed.refused, 'identity');
+  assert.equal(peers.length, 0);
+
+  room.close();
+});
+
+test("a member's offer sent again once its answer is forgotten is not taken for a new one", async () => {
+  const room = await hostRoom({
+      ...options('stale'),
+      maxPeers: 2,
+      onPeer: () => {},
+    }),
+    first = await joinRoom({
+      ...options('stale'),
+      secret: room.secret,
+      host: room.host,
+    }),
+    identity = await createMemberIdentity(),
+    mine = new FakeConnection();
+
+  mine.localDescription = { sdp: mine.name };
+
+  const offer = {
+      v: 1,
+      id: 'again',
+      sdp: mine.name,
+      features: ['control'],
+      member: await sign(identity, [
+        'link-room member',
+        room.host,
+        'again',
+        mine.name,
+      ]),
+    },
+    answer = await put('stale', room.secret, offer);
+
+  await mine.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+  await tick();
+
+  assert.equal(room.peers.size, 2);
+
+  // Enough other offers that the room no longer remembers what it said to that one.
+  for (let other = 0; other < 260; other++) {
+    await put('stale', room.secret, { v: 1, id: `other-${other}`, sdp: 'x' });
+  }
+
+  // It says nothing to it, and nothing to it with something the member didn't sign changed, which is the way to
+  //  get it past what the room remembers without waiting.
+  assert.equal(await put('stale', room.secret, offer, 100), null);
+  assert.equal(
+    await put('stale', room.secret, { ...offer, features: [] }, 100),
+    null
+  );
+  assert.equal(room.peers.size, 2);
+
+  // Somebody else's offer under the same id is not that offer.
+  assert.equal(
+    (
+      await put('stale', room.secret, {
+        ...offer,
+        sdp: 'elsewhere',
+        member: await sign(await createMemberIdentity(), [
+          'link-room member',
+          room.host,
+          'again',
+          'elsewhere',
+        ]),
+      })
+    ).refused,
+    'full'
+  );
+
+  first.close();
+  room.close();
+});
+
+test('a page from the first release and one from this one still connect, each as the other expects', async () => {
+  // An offer as the first release makes one: no features. The answer is signed as that release checks it, and
+  //  says nothing of features.
+  const peers: Peer[] = [],
+    room = await hostRoom({
+      ...options('old-joiner'),
+      ...quick,
+      onPeer: (peer) => peers.push(peer),
+    }),
+    old = new FakeConnection();
+
+  old.localDescription = { sdp: old.name };
+
+  const answer = await put('old-joiner', room.secret, {
+    v: 1,
+    id: 'old',
+    sdp: old.name,
+  });
+
+  assert.equal(answer.features, undefined);
+  assert.ok(
+    await verify(room.host, answer, ['old', old.name, answer.sdp, null])
+  );
+
+  await old.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+  await tick(150);
+
+  // It is in the room, and was sent nothing it wouldn't understand: no question was put to it.
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].state, 'connected');
+  assert.equal(peers[0].latency, null);
+  assert.equal(connections.get(answer.sdp)!.channel.sent, 0);
+
+  room.close();
+
+  // A host as the first release is one: it signs four things, and says nothing of features.
+  const secret = createRoomSecret(),
+    identity = await createHostIdentity(),
+    { topic, key } = await deriveRoomKeys('old-host', secret),
+    hosts: FakeConnection[] = [],
+    signaller = new BroadcastChannelSignaller({ retry: 20 }),
+    session = signaller.listen(topic, async (text) => {
+      const offer = (await unseal(key, 'offer', text)) as any,
+        connection = new FakeConnection();
+
+      hosts.push(connection);
+      await connection.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+
+      return seal(key, 'answer', {
+        v: 1,
+        id: offer.id,
+        sdp: connection.name,
+        ...(await sign(identity, [offer.id, offer.sdp, connection.name, null])),
+      });
+    }),
+    host = await joinRoom({
+      ...options('old-host'),
+      ...quick,
+      secret,
+      host: await hostIdOf(identity),
+    });
+
+  await tick(150);
+
+  assert.equal(host.state, 'connected');
+  assert.equal(host.latency, null);
+  assert.equal((host.connection as unknown as FakeConnection).channel.sent, 0);
+
+  host.close();
+
+  // A joiner whose link says the host is of this release takes no such answer: somebody between the two could
+  //  otherwise have the host answer that way, by taking out of the offer what it says it knows.
+  await assert.rejects(
+    joinRoom({
+      ...options('old-host'),
+      secret,
+      host: await hostIdOf(identity),
+      version: 2,
+      timeout: 300,
+    }),
+    RoomNotFound
+  );
+  session.close();
+});
+
+test('an offer with what it knows taken out, sent first, does not have its answer given to the real one', async () => {
+  const room = await hostRoom({ ...options('stripped'), onPeer: () => {} }),
+    identity = await createMemberIdentity(),
+    real = {
+      v: 1,
+      id: 'mine',
+      sdp: 'somewhere',
+      features: ['control'],
+      member: await sign(identity, [
+        'link-room member',
+        room.host,
+        'mine',
+        'somewhere',
+      ]),
+    },
+    stripped = await put('stripped', room.secret, {
+      v: 1,
+      id: 'mine',
+      sdp: 'somewhere',
+    }),
+    answer = await put('stripped', room.secret, real);
+
+  assert.equal(stripped.features, undefined);
+  assert.deepEqual(answer.features, ['control']);
+  assert.ok(
+    await verify(room.host, answer, [
+      'mine',
+      'somewhere',
+      answer.sdp,
+      null,
+      real.features,
+      real.member,
+      ['control'],
+    ])
+  );
+
+  // And what an offer says it knows is looked at before it is believed.
+  const warnings: Error[] = [],
+    careful = await hostRoom({
+      ...options('careful'),
+      onPeer: () => {},
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+  const { topic, key } = await deriveRoomKeys('careful', careful.secret),
+    channel = new BroadcastChannel(`link-room:${hexOf(topic)}`);
+
+  channel.postMessage({
+    kind: 'offer',
+    from: 'by-hand',
+    offer: await seal(key, 'offer', { v: 1, id: 'odd', sdp: 'x', features: 5 }),
+  });
+  await tick(50);
+  channel.close();
+
+  assert.deepEqual(warnings, []);
+
+  room.close();
+  careful.close();
+});
+
+test('members who all come back at once to a full room are all let in', async () => {
+  const peers: Peer[] = [],
+    room = await hostRoom({
+      ...options('together'),
+      maxPeers: 3,
+      onPeer: (peer) => peers.push(peer),
+    }),
+    joining = { ...options('together'), secret: room.secret, host: room.host },
+    identities = await Promise.all([0, 1, 2].map(() => createMemberIdentity()));
+
+  for (const identity of identities) {
+    await joinRoom({ ...joining, identity });
+  }
+
+  await tick();
+
+  assert.equal(room.peers.size, 3);
+
+  // The host still has all three, and each asks again before any of the others is through.
+  const back = await Promise.all(
+    identities.map((identity) => joinRoom({ ...joining, identity }))
+  );
+
+  await tick();
+
+  assert.equal(room.peers.size, 3);
+  assert.equal(peers.length, 6);
+  assert.ok(back.every((peer) => !peer.closed));
+  assert.deepEqual(
+    [...room.peers].map(({ member }) => member).sort(),
+    (await Promise.all(identities.map(memberIdOf))).sort()
+  );
+
+  back.forEach((peer) => peer.close());
   room.close();
 });

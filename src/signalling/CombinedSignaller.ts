@@ -53,12 +53,16 @@ export class CombinedSignaller implements Signaller {
         try {
           onStatus?.(
             [...counts.values()].reduce(
-              (sum, { reachable, failing, total }) => ({
+              (sum, { reachable, failing, total, places }) => ({
                 reachable: sum.reachable + reachable,
                 failing: sum.failing + failing,
                 total: sum.total + total,
+                places: [
+                  ...sum.places,
+                  ...places.map((place) => ({ ...place })),
+                ],
               }),
-              { reachable: 0, failing: 0, total: 0 }
+              { reachable: 0, failing: 0, total: 0, places: [] }
             )
           );
         } catch (error) {

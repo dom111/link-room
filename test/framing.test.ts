@@ -174,3 +174,48 @@ test('a peer that never ends a message, or sends too large a one, is cut off', (
   assert.equal((whole[0] as string).length, 49_998);
   assert.throws(() => limited.send('x'.repeat(49_999)), RangeError);
 });
+
+test('a control frame goes ahead of a message that is waiting, is never part of one, and is only sent when agreed', () => {
+  const near = new FakeChannel(),
+    far = new FakeChannel();
+
+  near.other = far;
+  far.other = near;
+
+  const sender = new FramedPipe(near, { control: true }),
+    receiver = new FramedPipe(far, { control: true }),
+    messages: unknown[] = [],
+    controls: number[][] = [];
+
+  let activity = 0;
+
+  receiver.onMessage((message) => messages.push(message));
+  receiver.onControl((payload) => controls.push([...payload]));
+  receiver.onActivity(() => activity++);
+
+  // The channel is full, so most of a long message waits.
+  near.holding = true;
+  sender.send('x'.repeat(3 * 1024 * 1024));
+
+  assert.ok(sender.buffered > 0);
+  assert.deepEqual(messages, []);
+
+  assert.ok(sender.sendControl(Uint8Array.from([7, 8, 9])));
+  assert.deepEqual(controls, [[7, 8, 9]]);
+  assert.deepEqual(messages, []);
+
+  near.holding = false;
+
+  while (sender.buffered > 0) {
+    near.drain();
+  }
+
+  // The message arrived whole, with the control frame in the middle of it.
+  assert.equal((messages[0] as string).length, 3 * 1024 * 1024);
+  assert.ok(activity > 2);
+
+  // An end that hasn't been told the other knows them sends none.
+  const unaware = new FramedPipe(new FakeChannel());
+
+  assert.equal(unaware.sendControl(Uint8Array.from([1])), false);
+});
