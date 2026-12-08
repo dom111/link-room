@@ -37,7 +37,13 @@ export type RoomLinkDetails = {
   host: string;
   // Where to meet, when it isn't where the page would look by itself: rendezvous addresses, in the order to try.
   via: string[];
+  // What the page that made the link can do: 1 for the first release, which said nothing of it. A joiner told of a
+  //  later one (`joinRoom`'s `version`) won't be talked down to the first release's ways by somebody in between.
+  version: number;
 };
+
+/** What links made by this release say of their host. */
+export const LINK_VERSION = 2;
 
 /**
  * The link to a room: `page` with the secret, and any rendezvous addresses that differ from the page's defaults, in
@@ -45,7 +51,12 @@ export type RoomLinkDetails = {
  */
 export const roomLink = (
   page: string | URL,
-  { secret, host, via = [] }: { secret: string; host: string; via?: string[] },
+  {
+    secret,
+    host,
+    via = [],
+    version = LINK_VERSION,
+  }: { secret: string; host: string; via?: string[]; version?: number },
   parameter: string = 'room'
 ): string => {
   const url = new URL(page),
@@ -54,6 +65,11 @@ export const roomLink = (
   fragment.set(parameter, `${secret}.${host}`);
   fragment.delete('via');
   via.forEach((address) => fragment.append('via', address));
+  fragment.delete('v');
+
+  if (version > 1) {
+    fragment.set('v', String(version));
+  }
 
   url.hash = fragment.toString();
 
@@ -72,7 +88,14 @@ export const readRoomLink = (
     return null;
   }
 
-  return { secret, host, via: fragment.getAll('via') };
+  const version = Number(fragment.get('v') ?? 1);
+
+  return {
+    secret,
+    host,
+    via: fragment.getAll('via'),
+    version: Number.isInteger(version) && version >= 1 ? version : 1,
+  };
 };
 
 export type RoomKeys = {

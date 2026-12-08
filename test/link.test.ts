@@ -27,7 +27,15 @@ test('a link carries its secret in the fragment, and is read back', () => {
     secret,
     host: 'aGVsbG8gd29ybGQgaGVsbG8',
     via: ['wss://one.test', 'wss://two.test/announce'],
+    version: 2,
   });
+  // A link from the first release says nothing of what its host can do, and is read as that release's.
+  assert.equal(
+    readRoomLink(
+      `https://example.test/#room=${secret}.aGVsbG8gd29ybGQgaGVsbG8`
+    )!.version,
+    1
+  );
   assert.ok(new URL(link).hash.includes('theme=dark'));
   assert.equal(readRoomLink('https://example.test/play'), null);
   // A secret with no host named is no room link: there would be nobody to believe.

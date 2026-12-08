@@ -727,11 +727,30 @@ test('an offer signed as a member by somebody else, or for another connection, i
       sdp: 'nowhere',
       features: ['control'],
       // A real signature by the member, of another connection's offer.
-      member: await sign(member, ['link-room member', 'theirs', 'elsewhere']),
+      member: await sign(member, [
+        'link-room member',
+        room.host,
+        'theirs',
+        'elsewhere',
+      ]),
+    }),
+    passed = await put('forged', room.secret, {
+      v: 1,
+      id: 'passed-on',
+      sdp: 'nowhere',
+      features: ['control'],
+      // And one of this very offer, made for the host of another room and passed on by that host.
+      member: await sign(member, [
+        'link-room member',
+        await hostIdOf(await createHostIdentity()),
+        'passed-on',
+        'nowhere',
+      ]),
     });
 
   assert.equal(answer.refused, 'identity');
   assert.equal(answer.sdp, undefined);
+  assert.equal(passed.refused, 'identity');
   assert.equal(peers.length, 0);
 
   room.close();
@@ -754,7 +773,12 @@ test("a member's offer sent again once its answer is forgotten is not taken for 
       id: 'again',
       sdp: 'somewhere',
       features: ['control'],
-      member: await sign(identity, ['link-room member', 'again', 'somewhere']),
+      member: await sign(identity, [
+        'link-room member',
+        room.host,
+        'again',
+        'somewhere',
+      ]),
     };
 
   assert.equal((await put('stale', room.secret, offer)).refused, 'full');
@@ -765,6 +789,22 @@ test("a member's offer sent again once its answer is forgotten is not taken for 
   }
 
   assert.equal((await put('stale', room.secret, offer)).refused, 'stale');
+  // Somebody else's offer under the same id is not that offer.
+  assert.equal(
+    (
+      await put('stale', room.secret, {
+        ...offer,
+        sdp: 'elsewhere',
+        member: await sign(await createMemberIdentity(), [
+          'link-room member',
+          room.host,
+          'again',
+          'elsewhere',
+        ]),
+      })
+    ).refused,
+    'full'
+  );
 
   first.close();
   room.close();
@@ -839,5 +879,116 @@ test('a page from the first release and one from this one still connect, each as
   assert.equal((host.connection as unknown as FakeConnection).channel.sent, 0);
 
   host.close();
+
+  // A joiner whose link says the host is of this release takes no such answer: somebody between the two could
+  //  otherwise have the host answer that way, by taking out of the offer what it says it knows.
+  await assert.rejects(
+    joinRoom({
+      ...options('old-host'),
+      secret,
+      host: await hostIdOf(identity),
+      version: 2,
+      timeout: 300,
+    }),
+    RoomNotFound
+  );
   session.close();
+});
+
+test('an offer with what it knows taken out, sent first, does not have its answer given to the real one', async () => {
+  const room = await hostRoom({ ...options('stripped'), onPeer: () => {} }),
+    identity = await createMemberIdentity(),
+    real = {
+      v: 1,
+      id: 'mine',
+      sdp: 'somewhere',
+      features: ['control'],
+      member: await sign(identity, [
+        'link-room member',
+        room.host,
+        'mine',
+        'somewhere',
+      ]),
+    },
+    stripped = await put('stripped', room.secret, {
+      v: 1,
+      id: 'mine',
+      sdp: 'somewhere',
+    }),
+    answer = await put('stripped', room.secret, real);
+
+  assert.equal(stripped.features, undefined);
+  assert.deepEqual(answer.features, ['control']);
+  assert.ok(
+    await verify(room.host, answer, [
+      'mine',
+      'somewhere',
+      answer.sdp,
+      null,
+      real.features,
+      real.member,
+      ['control'],
+    ])
+  );
+
+  // And what an offer says it knows is looked at before it is believed.
+  const warnings: Error[] = [],
+    careful = await hostRoom({
+      ...options('careful'),
+      onPeer: () => {},
+      onWarning: (warning) => warnings.push(warning),
+    });
+
+  const { topic, key } = await deriveRoomKeys('careful', careful.secret),
+    channel = new BroadcastChannel(`link-room:${hexOf(topic)}`);
+
+  channel.postMessage({
+    kind: 'offer',
+    from: 'by-hand',
+    offer: await seal(key, 'offer', { v: 1, id: 'odd', sdp: 'x', features: 5 }),
+  });
+  await tick(50);
+  channel.close();
+
+  assert.deepEqual(warnings, []);
+
+  room.close();
+  careful.close();
+});
+
+test('members who all come back at once to a full room are all let in', async () => {
+  const peers: Peer[] = [],
+    room = await hostRoom({
+      ...options('together'),
+      maxPeers: 3,
+      onPeer: (peer) => peers.push(peer),
+    }),
+    joining = { ...options('together'), secret: room.secret, host: room.host },
+    identities = await Promise.all([0, 1, 2].map(() => createMemberIdentity()));
+
+  for (const identity of identities) {
+    await joinRoom({ ...joining, identity });
+  }
+
+  await tick();
+
+  assert.equal(room.peers.size, 3);
+
+  // The host still has all three, and each asks again before any of the others is through.
+  const back = await Promise.all(
+    identities.map((identity) => joinRoom({ ...joining, identity }))
+  );
+
+  await tick();
+
+  assert.equal(room.peers.size, 3);
+  assert.equal(peers.length, 6);
+  assert.ok(back.every((peer) => !peer.closed));
+  assert.deepEqual(
+    [...room.peers].map(({ member }) => member).sort(),
+    (await Promise.all(identities.map(memberIdOf))).sort()
+  );
+
+  back.forEach((peer) => peer.close());
+  room.close();
 });

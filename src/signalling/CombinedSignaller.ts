@@ -57,7 +57,10 @@ export class CombinedSignaller implements Signaller {
                 reachable: sum.reachable + reachable,
                 failing: sum.failing + failing,
                 total: sum.total + total,
-                places: [...sum.places, ...places],
+                places: [
+                  ...sum.places,
+                  ...places.map((place) => ({ ...place })),
+                ],
               }),
               { reachable: 0, failing: 0, total: 0, places: [] }
             )

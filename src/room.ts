@@ -238,7 +238,13 @@ const isOffer = (value: unknown): value is SealedOffer =>
     (value as SealedOffer).v === 1 &&
     typeof (value as SealedOffer).id === 'string' &&
     (value as SealedOffer).id.length <= 64 &&
-    typeof (value as SealedOffer).sdp === 'string',
+    typeof (value as SealedOffer).sdp === 'string' &&
+    ((value as SealedOffer).features === undefined ||
+      (Array.isArray((value as SealedOffer).features) &&
+        (value as SealedOffer).features!.length <= 16 &&
+        (value as SealedOffer).features!.every(
+          (feature) => typeof feature === 'string'
+        ))),
   isAnswer = (value: unknown): value is SealedAnswer =>
     typeof value === 'object' &&
     value !== null &&
@@ -266,12 +272,12 @@ const isOffer = (value: unknown): value is SealedOffer =>
         ]
       : [offer.id, offer.sdp, sdp ?? null, refused ?? null],
   // What a member signs: the offer's description, which has in it the fingerprint of the key only this connection
-  //  holds, so the signature can't be used to connect as that member by anyone who reads it.
-  memberPart = ({ id, sdp }: { id: string; sdp: string }): unknown => [
-    'link-room member',
-    id,
-    sdp,
-  ];
+  //  holds, so the signature can't be used to connect as that member by anyone who reads it. And the host it is
+  //  meant for, so that a host of one room can't pass it on to another room the member is in.
+  memberPart = (
+    host: string,
+    { id, sdp }: { id: string; sdp: string }
+  ): unknown => ['link-room member', host, id, sdp];
 
 // Resolves once every candidate has been gathered, or `timeout` has passed: a STUN server that doesn't answer would
 //  otherwise hold the description back for as long as the browser keeps trying it.
@@ -401,14 +407,16 @@ class RoomPeer extends FramedPipe implements Peer {
     if (asking) {
       this.#beat = setInterval(() => {
         const now = performance.now(),
-          // A page that isn't being shown has its timers held back, sometimes for a long while. A tick that comes
-          //  late says nothing about the other end, so nothing is judged on it: it only asks again.
-          late = now - ticked > heartbeat * 2.5;
+          // A page that isn't being shown has its timers held back, sometimes for a long while, and a machine that
+          //  slept wasn't listening. The time a tick came late by says nothing about the other end, so it isn't
+          //  counted as silence, and nothing is judged on a late tick: it only asks again.
+          over = now - ticked - heartbeat,
+          late = over > heartbeat * 1.5;
 
         ticked = now;
 
         if (late) {
-          heard = now;
+          heard = Math.min(now, heard + over);
         } else if (now - heard > lostAfter) {
           this.close();
 
@@ -587,7 +595,10 @@ export const hostRoom = async ({
     peers: Set<Peer> = new Set(),
     // Connections that have been answered and haven't opened yet.
     //  Each with when it was begun, oldest first.
-    connecting: Map<RTCPeerConnection, number> = new Map(),
+    connecting: Map<
+      RTCPeerConnection,
+      { begun: number; member: string | null }
+    > = new Map(),
     // The answer to each offer, by the offer itself: a joiner says its offer again until it hears back, and through
     //  every tracker, and each of those must get the one answer.
     answers: Map<
@@ -626,7 +637,7 @@ export const hostRoom = async ({
           FEATURES.includes(feature)
         ),
         member = offer.member
-          ? await signerOf(offer.member, memberPart(offer))
+          ? await signerOf(offer.member, memberPart(host, offer))
           : null;
 
       // Somebody saying they are a member they can't sign as. Let in as nobody, they would be taken for a stranger
@@ -635,12 +646,15 @@ export const hostRoom = async ({
         return sealed(offer, { refused: 'identity', features });
       }
 
+      // By all of it, so that nobody can have a member's offer refused by borrowing its id.
+      const once = `${member}\n${offer.id}\n${offer.sdp}`;
+
       if (member !== null) {
-        if (used.has(offer.id)) {
+        if (used.has(once)) {
           return sealed(offer, { refused: 'stale', features });
         }
 
-        used.add(offer.id);
+        used.add(once);
 
         if (used.size > USED) {
           used.delete(used.values().next().value!);
@@ -658,8 +672,14 @@ export const hostRoom = async ({
       // A place taken only by a connection still being made is kept for a while, so that a joiner part-way in can't be
       //  pushed out by whoever asks next, and then goes to the newcomer: one that was going to open has nearly always
       //  done so by then, and one that never will mustn't keep the place for as long as it is allowed to try.
-      if (others + connecting.size >= maxPeers) {
-        const [[oldest, begun]] = connecting;
+      // Nor is any other member's return that is under way while its last connection is still here: when the host's
+      //  own network has dropped, everybody comes back at once.
+      const arriving = [...connecting.values()].filter(
+        (other) => other.member === null || !present(other.member)
+      ).length;
+
+      if (others + arriving >= maxPeers) {
+        const [[oldest, { begun }]] = connecting;
 
         if (Date.now() - begun < holdTimeout) {
           return sealed(offer, { refused: 'full', features });
@@ -676,7 +696,7 @@ export const hostRoom = async ({
           }
         };
 
-      connecting.set(connection, Date.now());
+      connecting.set(connection, { begun: Date.now(), member });
 
       try {
         const channel = openChannel(connection);
@@ -702,13 +722,15 @@ export const hostRoom = async ({
 
           // The connection is made, which only the holder of the key in the offer could do: so this is the member,
           //  and whatever connection it had before is finished with.
-          present(member)?.close();
+          const last = present(member);
 
-          if (peers.size >= maxPeers) {
+          if (peers.size - (last ? 1 : 0) >= maxPeers) {
             connection.close();
 
             return;
           }
+
+          last?.close();
 
           const peer = new RoomPeer(offer.id, connection, channel, {
             codec,
@@ -733,7 +755,9 @@ export const hostRoom = async ({
         connecting.delete(connection);
         connection.close();
         // It may be tried again, as the answer to it won't be remembered.
-        used.delete(offer.id);
+        if (member !== null) {
+          used.delete(once);
+        }
 
         throw error;
       }
@@ -751,7 +775,12 @@ export const hostRoom = async ({
 
       // The id and the description together, so nobody can have another's answer, or keep it from them, by borrowing
       //  their id.
-      const name = `${offer.id}\n${offer.sdp}`,
+      //  And all else that it says, so that the same offer with what it knows or who it is from taken out, sent by
+      //  somebody who got in first, doesn't have its answer given to the real one.
+      const name = `${offer.id}\n${offer.sdp}\n${JSON.stringify([
+          offer.features ?? null,
+          offer.member ?? null,
+        ])}`,
         known = answers.get(name);
 
       if (known) {
@@ -835,6 +864,7 @@ export const joinRoom = async ({
   unsteadyAfter = 6000,
   lostAfter = 30_000,
   identity,
+  version = 1,
   onWarning,
   onStatus,
   RTCPeerConnection: PeerConnection = globalThis.RTCPeerConnection,
@@ -854,6 +884,12 @@ export const joinRoom = async ({
    * takes the place the last connection had. With none, each connection is a stranger's.
    */
   identity?: MemberIdentity;
+  /**
+   * What the link says of its host (`readRoomLink`'s `version`). Given 2 or more, only an answer made as this
+   * release makes them counts, so nobody between can have the host answer as the first release did: with no
+   * questions asked of the peer, and the joiner let in as nobody. Leave it out for a link that doesn't say.
+   */
+  version?: number;
 }): Promise<Peer> => {
   const { topic, key } = await deriveRoomKeys(appId, secret),
     member = identity ? await memberIdOf(identity) : null,
@@ -886,7 +922,7 @@ export const joinRoom = async ({
           ...description,
           features: FEATURES,
           ...(identity
-            ? { member: await sign(identity, memberPart(description)) }
+            ? { member: await sign(identity, memberPart(host, description)) }
             : {}),
         } satisfies SealedOffer,
         text = await seal(key, 'offer', offer);
@@ -925,6 +961,7 @@ export const joinRoom = async ({
               if (
                 !isAnswer(answer) ||
                 answer.id !== id ||
+                (version > 1 && !Array.isArray(answer.features)) ||
                 // A host from the first release says nothing of features, and signed what that release signs.
                 !(await verify(
                   host,
