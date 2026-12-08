@@ -37,6 +37,10 @@ test('a link carries its secret in the fragment, and is read back', () => {
     1
   );
   assert.ok(new URL(link).hash.includes('theme=dark'));
+  // The link's own words can't be the room's.
+  assert.throws(() =>
+    roomLink('https://example.test/', { secret, host: 'a' }, 'v')
+  );
   assert.equal(readRoomLink('https://example.test/play'), null);
   // A secret with no host named is no room link: there would be nobody to believe.
   assert.equal(readRoomLink(`https://example.test/play#room=${secret}`), null);

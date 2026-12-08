@@ -603,7 +603,7 @@ export const hostRoom = async ({
     //  every tracker, and each of those must get the one answer.
     answers: Map<
       string,
-      { answer: Promise<string>; timer: ReturnType<typeof setTimeout> }
+      { answer: Promise<string | null>; timer: ReturnType<typeof setTimeout> }
     > = new Map(),
     forget = (offer: string): void => {
       clearTimeout(answers.get(offer)?.timer);
@@ -631,7 +631,7 @@ export const hostRoom = async ({
         ...part,
         ...(await sign(signing, signedPart(offer, part))),
       } satisfies SealedAnswer),
-    accept = async (offer: SealedOffer): Promise<string> => {
+    accept = async (offer: SealedOffer): Promise<string | null> => {
       // What both ends know, which is said back only to a joiner that said what it knows.
       const features = offer.features?.filter((feature) =>
           FEATURES.includes(feature)
@@ -649,16 +649,11 @@ export const hostRoom = async ({
       // By all of it, so that nobody can have a member's offer refused by borrowing its id.
       const once = `${member}\n${offer.id}\n${offer.sdp}`;
 
-      if (member !== null) {
-        if (used.has(once)) {
-          return sealed(offer, { refused: 'stale', features });
-        }
-
-        used.add(once);
-
-        if (used.size > USED) {
-          used.delete(used.values().next().value!);
-        }
+      // One that has been taken up already is not answered again, in whatever form it comes back: with something the
+      //  member didn't sign changed, it is the same offer still. Not answered, and not refused either, as the member
+      //  itself may be the second to arrive with it, and will then ask again with another.
+      if (member !== null && used.has(once)) {
+        return null;
       }
 
       // A member coming back takes its own place, so its last connection isn't counted against it: that one is
@@ -679,7 +674,10 @@ export const hostRoom = async ({
       ).length;
 
       if (others + arriving >= maxPeers) {
-        const [[oldest, { begun }]] = connecting;
+        // The oldest of those that are counted: closing one that isn't would free no place.
+        const [oldest, { begun }] = [...connecting].find(
+          ([, other]) => other.member === null || !present(other.member)
+        )!;
 
         if (Date.now() - begun < holdTimeout) {
           return sealed(offer, { refused: 'full', features });
@@ -687,6 +685,24 @@ export const hostRoom = async ({
 
         connecting.delete(oldest);
         oldest.close();
+      }
+
+      if (member !== null) {
+        // Only an offer that is taken up is remembered, so that those turned away cost nothing to remember.
+        used.add(once);
+
+        if (used.size > USED) {
+          used.delete(used.values().next().value!);
+        }
+
+        // One return under way for each member: a member may ask as often as it likes, and each asking would
+        //  otherwise be another connection held open that is counted against nobody.
+        [...connecting].forEach(([earlier, other]) => {
+          if (other.member === member) {
+            connecting.delete(earlier);
+            earlier.close();
+          }
+        });
       }
 
       const connection = new PeerConnection(rtcConfiguration),

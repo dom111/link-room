@@ -59,6 +59,10 @@ export const roomLink = (
   }: { secret: string; host: string; via?: string[]; version?: number },
   parameter: string = 'room'
 ): string => {
+  if (['v', 'via'].includes(parameter)) {
+    throw new TypeError(`A room link uses "${parameter}" for something else.`);
+  }
+
   const url = new URL(page),
     fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
 

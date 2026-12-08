@@ -132,7 +132,8 @@ const host = await joinRoom({
 The host's `peer.member` is then the same string each time that joiner connects (`null` for one that gave no
 identity). A member that joins while its last connection is still in the room takes that connection's place: the old
 peer is closed first, then `onPeer` is called with the new one, and a full room lets it in. Nobody else can join as
-that member: each offer is signed with the member's key, for that one connection and that one host.
+that member: each offer is signed with the member's key, for that one connection and that one host, and an
+offer that has been taken up once is not answered again.
 
 Pass the link's `version` on to `joinRoom`. A link made by this release says so, and a joiner that is told won't
 accept an answer made as 0.1 made them, which is how somebody between the two could otherwise have a member let in

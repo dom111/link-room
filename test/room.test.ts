@@ -545,10 +545,20 @@ test('an offer that arrives by two routes makes one connection, and the room say
 const hexOf = (bytes: Uint8Array): string =>
     Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''),
   // An offer put to a room by hand, and what the room said back, unsealed.
-  put = async (appId: string, secret: string, offer: object): Promise<any> => {
+  //  `null` when it said nothing in the time given.
+  put = async (
+    appId: string,
+    secret: string,
+    offer: object,
+    wait?: number
+  ): Promise<any> => {
     const { topic, key } = await deriveRoomKeys(appId, secret),
       channel = new BroadcastChannel(`link-room:${hexOf(topic)}`),
-      answer = new Promise<string>((resolve) => {
+      answer = new Promise<string | null>((resolve) => {
+        if (wait !== undefined) {
+          setTimeout(() => resolve(null), wait);
+        }
+
         channel.onmessage = ({ data }): void => {
           if (data?.kind === 'answer' && data.to === 'by-hand') {
             resolve(data.answer);
@@ -562,7 +572,8 @@ const hexOf = (bytes: Uint8Array): string =>
       offer: await seal(key, 'offer', offer),
     });
 
-    const unsealed = await unseal(key, 'answer', await answer);
+    const said = await answer,
+      unsealed = said === null ? null : await unseal(key, 'answer', said);
 
     channel.close();
 
@@ -759,7 +770,7 @@ test('an offer signed as a member by somebody else, or for another connection, i
 test("a member's offer sent again once its answer is forgotten is not taken for a new one", async () => {
   const room = await hostRoom({
       ...options('stale'),
-      maxPeers: 1,
+      maxPeers: 2,
       onPeer: () => {},
     }),
     first = await joinRoom({
@@ -768,27 +779,43 @@ test("a member's offer sent again once its answer is forgotten is not taken for 
       host: room.host,
     }),
     identity = await createMemberIdentity(),
-    offer = {
+    mine = new FakeConnection();
+
+  mine.localDescription = { sdp: mine.name };
+
+  const offer = {
       v: 1,
       id: 'again',
-      sdp: 'somewhere',
+      sdp: mine.name,
       features: ['control'],
       member: await sign(identity, [
         'link-room member',
         room.host,
         'again',
-        'somewhere',
+        mine.name,
       ]),
-    };
+    },
+    answer = await put('stale', room.secret, offer);
 
-  assert.equal((await put('stale', room.secret, offer)).refused, 'full');
+  await mine.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+  await tick();
+
+  assert.equal(room.peers.size, 2);
 
   // Enough other offers that the room no longer remembers what it said to that one.
   for (let other = 0; other < 260; other++) {
     await put('stale', room.secret, { v: 1, id: `other-${other}`, sdp: 'x' });
   }
 
-  assert.equal((await put('stale', room.secret, offer)).refused, 'stale');
+  // It says nothing to it, and nothing to it with something the member didn't sign changed, which is the way to
+  //  get it past what the room remembers without waiting.
+  assert.equal(await put('stale', room.secret, offer, 100), null);
+  assert.equal(
+    await put('stale', room.secret, { ...offer, features: [] }, 100),
+    null
+  );
+  assert.equal(room.peers.size, 2);
+
   // Somebody else's offer under the same id is not that offer.
   assert.equal(
     (
