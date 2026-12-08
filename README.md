@@ -135,6 +135,10 @@ peer is closed first, then `onPeer` is called with the new one, and a full room 
 that member: each offer is signed with the member's key, for that one connection and that one host, and an
 offer that has been taken up once is not answered again.
 
+An identity is one member at a time. Two tabs that share one, as two tabs of a browser share `localStorage`, each
+take the other's place when they join, over and over if both join again by themselves. Keep it in `sessionStorage`
+unless you want one player to a browser.
+
 Pass the link's `version` on to `joinRoom`. A link made by this release says so, and a joiner that is told won't
 accept an answer made as 0.1 made them, which is how somebody between the two could otherwise have a member let in
 as nobody. A link from a 0.1 host says nothing, and its joiners are let in as 0.1 let them in.
