@@ -3,6 +3,8 @@ import type {
   SignallerEvents,
   SignallingSession,
 } from './Signaller.ts';
+import { keepOpen } from './sockets.ts';
+import type { WebSocketConstructor } from './sockets.ts';
 
 // Signalling through WebTorrent-style WebSocket trackers.
 //
@@ -27,8 +29,6 @@ type TrackerMessage = {
   interval?: number;
   'failure reason'?: string;
 };
-
-type WebSocketConstructor = new (url: string) => WebSocket;
 
 /**
  * Public trackers, as WebTorrent's `create-torrent` and Trystero list them. Nobody promises they stay up, so a room
@@ -151,7 +151,7 @@ export class TrackerSignaller implements Signaller {
   //  both sides can reach, so one that is down is a warning and no more.
   #session(
     topic: Uint8Array,
-    { onWarning }: SignallerEvents,
+    events: SignallerEvents,
     role: (
       send: (fields: object) => void,
       self: () => string
@@ -167,68 +167,48 @@ export class TrackerSignaller implements Signaller {
       throw new RangeError('A tracker topic is 20 bytes.');
     }
 
-    let closed = false;
+    return keepOpen(
+      this.#urls,
+      { WebSocket: this.#WebSocket, reconnect: this.#reconnect },
+      events,
+      (url) => {
+        let timer: ReturnType<typeof setTimeout> | undefined,
+          post: (data: string) => void = () => {};
 
-    const closers = this.#urls.map((url) => {
-      let socket: WebSocket | null = null,
-        timer: ReturnType<typeof setTimeout> | undefined,
-        delay = this.#reconnect,
         // A name of its own for each socket: a tracker that hears the old one close after the new one has announced
         //  would otherwise take the room off its list.
-        peerId = randomId();
+        const peerId = randomId(),
+          { every, announce, message } = role(
+            (fields) =>
+              post(
+                JSON.stringify({
+                  action: 'announce',
+                  info_hash: infoHash,
+                  peer_id: peerId,
+                  uploaded: 0,
+                  downloaded: 0,
+                  left: 1,
+                  ...fields,
+                })
+              ),
+            () => peerId
+          ),
+          again = (interval?: number): void => {
+            clearTimeout(timer);
 
-      const { every, announce, message } = role((fields) => {
-          if (socket?.readyState === 1) {
-            socket.send(
-              JSON.stringify({
-                action: 'announce',
-                info_hash: infoHash,
-                peer_id: peerId,
-                uploaded: 0,
-                downloaded: 0,
-                left: 1,
-                ...fields,
-              })
-            );
-          }
-        }, () => peerId),
-        again = (interval?: number): void => {
-          clearTimeout(timer);
-
-          timer = setTimeout(() => {
-            announce(false);
-            again(interval);
-          }, every(interval));
-        },
-        retry = (): void => {
-          clearTimeout(timer);
-
-          timer = setTimeout(connect, delay);
-          delay = Math.min(delay * 2, 60_000);
-        },
-        connect = (): void => {
-          if (closed) {
-            return;
-          }
-
-          peerId = randomId();
-
-          try {
-            socket = new this.#WebSocket(url);
-          } catch (error) {
-            onWarning?.(error as Error);
-            retry();
-
-            return;
-          }
-
-          socket.onopen = (): void => {
-            delay = this.#reconnect;
-            announce(true);
-            again();
+            timer = setTimeout(() => {
+              announce(false);
+              again(interval);
+            }, every(interval));
           };
 
-          socket.onmessage = ({ data }: MessageEvent): void => {
+        return {
+          open: (send): void => {
+            post = send;
+            announce(true);
+            again();
+          },
+          message: (data): void => {
             let parsed: TrackerMessage;
 
             try {
@@ -242,14 +222,17 @@ export class TrackerSignaller implements Signaller {
             }
 
             if (parsed['failure reason']) {
-              onWarning?.(
+              events.onWarning?.(
                 new Error(`${url} refused: ${parsed['failure reason']}`)
               );
 
               return;
             }
 
-            if (parsed.info_hash !== undefined && parsed.info_hash !== infoHash) {
+            if (
+              parsed.info_hash !== undefined &&
+              parsed.info_hash !== infoHash
+            ) {
               return;
             }
 
@@ -263,37 +246,11 @@ export class TrackerSignaller implements Signaller {
             }
 
             message(parsed);
-          };
-
-          socket.onclose = (): void => {
-            clearTimeout(timer);
-
-            if (closed) {
-              return;
-            }
-
-            onWarning?.(new Error(`Lost the connection to ${url}.`));
-            retry();
-          };
-
-          // A failure to connect closes the socket too, which is where it is handled.
-          socket.onerror = (): void => {};
+          },
+          closed: (): void => clearTimeout(timer),
         };
-
-      connect();
-
-      return (): void => {
-        clearTimeout(timer);
-        socket?.close();
-      };
-    });
-
-    return {
-      close: (): void => {
-        closed = true;
-        closers.forEach((close) => close());
-      },
-    };
+      }
+    );
   }
 }
 

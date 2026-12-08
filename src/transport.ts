@@ -126,7 +126,9 @@ export class Transport<P extends Protocol = Protocol> {
       if (timeout !== undefined) {
         waiting.timer = setTimeout(() => {
           this.#waiting.delete(id);
-          reject(new RequestFailed(channel, 'The request was not answered in time.'));
+          reject(
+            new RequestFailed(channel, 'The request was not answered in time.')
+          );
         }, timeout);
       }
 
@@ -239,7 +241,11 @@ export class Transport<P extends Protocol = Protocol> {
     const handlers = this.#handlers.get(message.channel);
 
     if (!handlers?.size && message.id !== undefined) {
-      this.fail(message.channel, `Nothing answers "${message.channel}".`, message.id);
+      this.fail(
+        message.channel,
+        `Nothing answers "${message.channel}".`,
+        message.id
+      );
 
       return;
     }

@@ -11,7 +11,8 @@ import {
   verify,
 } from './link.ts';
 import type { HostIdentity, Signed } from './link.ts';
-import type { Signaller } from './signalling/Signaller.ts';
+import type { Signaller, SignallerStatus } from './signalling/Signaller.ts';
+import { signallerFor } from './signalling/rendezvous.ts';
 
 // A room: one host, and the peers that have joined it, each on a data channel of its own to the host (a star).
 //
@@ -37,7 +38,8 @@ export const defaultRtcConfiguration: RTCConfiguration = {
 export type RoomOptions = {
   /** Keeps this application's rooms apart from any other's: the same on the host and on those who join. */
   appId: string;
-  signaller: Signaller;
+  /** How the two sides find each other. Left out, it is the public meeting places (`publicRendezvous`). */
+  signaller?: Signaller;
   /** Passed to each `RTCPeerConnection`: `iceServers` is where STUN and TURN servers are named. */
   rtcConfiguration?: RTCConfiguration;
   codec?: Codec;
@@ -46,6 +48,11 @@ export type RoomOptions = {
   /** How long a connection may take to open once the offer has been answered, in milliseconds. */
   connectTimeout?: number;
   onWarning?: (error: Error) => void;
+  /**
+   * Called when the number of meeting places the signaller is connected to changes. With none reachable, nobody new
+   * can find the room, though whoever is already connected stays so.
+   */
+  onStatus?: (status: SignallerStatus) => void;
   /** An `RTCPeerConnection` to use in place of the global one. */
   RTCPeerConnection?: typeof RTCPeerConnection;
 };
@@ -298,7 +305,7 @@ const opened = (
 /** Opens a room and listens for peers until it is closed. With no `secret`, a new one is made. */
 export const hostRoom = async ({
   appId,
-  signaller,
+  signaller = signallerFor(),
   secret = createRoomSecret(),
   identity,
   maxPeers = Infinity,
@@ -309,6 +316,7 @@ export const hostRoom = async ({
   connectTimeout = 30_000,
   holdTimeout = 10_000,
   onWarning,
+  onStatus,
   RTCPeerConnection: PeerConnection = globalThis.RTCPeerConnection,
 }: RoomOptions & {
   secret?: string;
@@ -385,7 +393,10 @@ export const hostRoom = async ({
       try {
         const channel = openChannel(connection);
 
-        await connection.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+        await connection.setRemoteDescription({
+          type: 'offer',
+          sdp: offer.sdp,
+        });
         stillOpen();
         await connection.setLocalDescription(await connection.createAnswer());
         stillOpen();
@@ -444,7 +455,9 @@ export const hostRoom = async ({
           flooded = true;
 
           onWarning?.(
-            new Error('The room is being sent more offers than it can remember.')
+            new Error(
+              'The room is being sent more offers than it can remember.'
+            )
           );
         }
       }
@@ -465,7 +478,7 @@ export const hostRoom = async ({
 
       return answer;
     },
-    { onWarning }
+    { onWarning, onStatus }
   );
 
   return {
@@ -497,7 +510,7 @@ export type JoinState = 'finding' | 'connecting' | 'connected';
  */
 export const joinRoom = async ({
   appId,
-  signaller,
+  signaller = signallerFor(),
   secret,
   host,
   timeout = 60_000,
@@ -509,6 +522,7 @@ export const joinRoom = async ({
   gatherTimeout = 4000,
   connectTimeout = 30_000,
   onWarning,
+  onStatus,
   RTCPeerConnection: PeerConnection = globalThis.RTCPeerConnection,
 }: RoomOptions & {
   secret: string;
@@ -604,7 +618,7 @@ export const joinRoom = async ({
               resolve(true);
             })().catch(reject);
           },
-          { onWarning }
+          { onWarning, onStatus }
         );
       });
 
@@ -618,7 +632,10 @@ export const joinRoom = async ({
         let attempts: Promise<string[]> | null = null;
 
         const failing = (): void => {
-          if (connection.connectionState === 'failed' || connection.iceConnectionState === 'failed') {
+          if (
+            connection.connectionState === 'failed' ||
+            connection.iceConnectionState === 'failed'
+          ) {
             attempts ??= tried(connection);
           }
         };
@@ -651,7 +668,9 @@ export const joinRoom = async ({
 
           throw new ConnectionFailed(
             'The host answered, but no connection could be made between the two networks.',
-            last.some((line) => line.includes(' to ')) || !latest.length ? last : latest
+            last.some((line) => line.includes(' to ')) || !latest.length
+              ? last
+              : latest
           );
         }
 

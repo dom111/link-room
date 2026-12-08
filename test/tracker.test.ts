@@ -2,7 +2,11 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 // @ts-ignore: the reference tracker has no types.
 import { Server } from 'bittorrent-tracker';
-import { TrackerSignaller, deriveRoomKeys, createRoomSecret } from '../src/index.ts';
+import {
+  TrackerSignaller,
+  deriveRoomKeys,
+  createRoomSecret,
+} from '../src/index.ts';
 
 // The reference tracker (webtorrent/bittorrent-tracker), run here, so the signaller is tried against the real thing.
 let server: any, url: string;

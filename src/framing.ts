@@ -105,7 +105,11 @@ export class FramedPipe implements MessagePipe {
       );
     }
 
-    for (let offset = 0; offset === 0 || offset < bytes.length; offset += size) {
+    for (
+      let offset = 0;
+      offset === 0 || offset < bytes.length;
+      offset += size
+    ) {
       const part = bytes.subarray(offset, offset + size),
         frame = new Uint8Array(part.length + 1);
 
@@ -151,7 +155,11 @@ export class FramedPipe implements MessagePipe {
   }
 
   #receive(data: unknown): void {
-    if (this.#closed || !(data instanceof ArrayBuffer) || data.byteLength === 0) {
+    if (
+      this.#closed ||
+      !(data instanceof ArrayBuffer) ||
+      data.byteLength === 0
+    ) {
       return;
     }
 

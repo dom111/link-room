@@ -4,15 +4,26 @@
   "description": "Rooms between browsers over WebRTC data channels, joined by a link, with no server to run.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./transport": "./src/transport.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./transport": {
+      "types": "./dist/transport.d.ts",
+      "default": "./dist/transport.js"
+    }
   },
   "files": [
-    "src"
+    "dist"
   ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node --test \"test/*.test.ts\"",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test",
+    "live": "node tools/live.ts",
+    "format": "prettier --write README.md \"src/**/*.ts\" \"test/**/*.ts\" \"tools/**/*.ts\""
   },
   "repository": {
     "type": "git",
@@ -27,7 +38,18 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
+    "aedes": "^1.2.0",
     "bittorrent-tracker": "^11.2.1",
-    "typescript": "~5.9.3"
+    "prettier": "^3.10.2",
+    "typescript": "~5.9.3",
+    "ws": "^8.23.1"
+  },
+  "dependencies": {
+    "@noble/secp256k1": "^3.3.0"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
   }
 }

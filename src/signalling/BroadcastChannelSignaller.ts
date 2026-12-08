@@ -25,9 +25,11 @@ export class BroadcastChannelSignaller implements Signaller {
   listen(
     topic: Uint8Array,
     onOffer: (offer: string) => Promise<string | null>,
-    { onWarning }: SignallerEvents = {}
+    { onWarning, onStatus }: SignallerEvents = {}
   ): SignallingSession {
     const channel = new BroadcastChannel(`link-room:${hex(topic)}`);
+
+    onStatus?.({ reachable: 1, total: 1 });
 
     let closed = false;
 
@@ -61,7 +63,8 @@ export class BroadcastChannelSignaller implements Signaller {
   offer(
     topic: Uint8Array,
     offer: string,
-    onAnswer: (answer: string) => void
+    onAnswer: (answer: string) => void,
+    { onStatus }: SignallerEvents = {}
   ): SignallingSession {
     const channel = new BroadcastChannel(`link-room:${hex(topic)}`),
       from = crypto.randomUUID(),
@@ -77,6 +80,7 @@ export class BroadcastChannelSignaller implements Signaller {
     };
 
     post();
+    onStatus?.({ reachable: 1, total: 1 });
 
     return {
       close: () => {

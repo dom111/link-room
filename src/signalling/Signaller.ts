@@ -9,7 +9,15 @@ export type SignallingSession = {
   close(): void;
 };
 
+/** How many of a signaller's meeting places are connected now. With none, nobody new can find the room. */
+export type SignallerStatus = {
+  reachable: number;
+  total: number;
+};
+
 export type SignallerEvents = {
+  /** Called whenever the number of meeting places that are connected changes. */
+  onStatus?: (status: SignallerStatus) => void;
   /** Something went wrong that the signaller carries on from: a rendezvous that can't be reached, say. */
   onWarning?: (error: Error) => void;
 };

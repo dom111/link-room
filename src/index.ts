@@ -5,3 +5,7 @@ export * from './room.ts';
 export type * from './signalling/Signaller.ts';
 export * from './signalling/BroadcastChannelSignaller.ts';
 export * from './signalling/TrackerSignaller.ts';
+export * from './signalling/NostrSignaller.ts';
+export * from './signalling/MqttSignaller.ts';
+export * from './signalling/CombinedSignaller.ts';
+export * from './signalling/rendezvous.ts';

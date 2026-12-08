@@ -237,7 +237,10 @@ export const verify = async (
   value: unknown
 ): Promise<boolean> => {
   try {
-    if (typeof signed?.key !== 'string' || typeof signed.signature !== 'string') {
+    if (
+      typeof signed?.key !== 'string' ||
+      typeof signed.signature !== 'string'
+    ) {
       return false;
     }
 
@@ -249,9 +252,13 @@ export const verify = async (
 
     return await crypto.subtle.verify(
       SIGNATURE,
-      await crypto.subtle.importKey('raw', raw as BufferSource, SIGNING, false, [
-        'verify',
-      ]),
+      await crypto.subtle.importKey(
+        'raw',
+        raw as BufferSource,
+        SIGNING,
+        false,
+        ['verify']
+      ),
       fromBase64Url(signed.signature) as BufferSource,
       encoder.encode(JSON.stringify(value))
     );
