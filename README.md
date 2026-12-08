@@ -35,12 +35,13 @@ const room = await hostRoom({
 showToPlayer(roomLink(location.href, { secret: room.secret, host: room.host }));
 
 // Whoever opens the link
-const { secret, host: hostId } = readRoomLink(location.href)!,
+const { secret, host: hostId, version } = readRoomLink(location.href)!,
   host = new Transport(
     await joinRoom({
       appId: 'my-game',
       secret,
       host: hostId,
+      version,
       signaller: signallerFor(),
     })
   );
@@ -82,13 +83,15 @@ await peer.quality(); // { state, latency, buffered, route: 'direct' | 'relay' |
 
 - **`unsteady`** means nothing has arrived for `unsteadyAfter`, or the browser says the connection is interrupted.
   Nothing is lost yet: what is sent waits, and a peer that is heard from again is `connected` again.
-- **`closed`** is for good, after `lostAfter` of silence or when the connection fails or is closed. `onClose` is
-  called as before.
+- **`closed`** is for good: when the connection fails or is closed, or after `lostAfter` of silence from a peer
+  that is being asked. `onClose` is called as before.
 - **`latency`** counts the time a question waits behind what is already being sent, so it rises during a large
   message on a slow connection. With `buffered` it is the nearest thing there is to a measure of bandwidth: a
   connection that can't keep up shows as a backlog that doesn't shrink.
-- **A page in the background** has its timers held back by the browser. A question asked late isn't held against
-  the other end, so a tab that was hidden for a minute doesn't cut everybody off when it is shown again.
+- **A page in the background** has its timers held back by the browser, and a machine that sleeps stops altogether.
+  The time a page wasn't running isn't held against the other end, so a page doesn't take everybody for gone when
+  it wakes. Whether the others took it for gone is up to how long it was away: one that answered nothing for
+  `lostAfter` has been closed by them.
 - **A peer on 0.1** is asked nothing, as it wouldn't understand the question: it is `unsteady` only when the
   browser says so, and its `latency` stays `null`.
 
@@ -120,6 +123,7 @@ const host = await joinRoom({
   appId,
   secret,
   host: hostId,
+  version,
   signaller,
   identity,
 });
@@ -128,8 +132,11 @@ const host = await joinRoom({
 The host's `peer.member` is then the same string each time that joiner connects (`null` for one that gave no
 identity). A member that joins while its last connection is still in the room takes that connection's place: the old
 peer is closed first, then `onPeer` is called with the new one, and a full room lets it in. Nobody else can join as
-that member, as each offer is signed with the member's key for that one connection, and whoever sends a member's old
-offer again is refused.
+that member: each offer is signed with the member's key, for that one connection and that one host.
+
+Pass the link's `version` on to `joinRoom`. A link made by this release says so, and a joiner that is told won't
+accept an answer made as 0.1 made them, which is how somebody between the two could otherwise have a member let in
+as nobody. A link from a 0.1 host says nothing, and its joiners are let in as 0.1 let them in.
 
 ## Options
 
@@ -150,6 +157,7 @@ offer again is refused.
 | `unsteadyAfter`    | both                   | 6000 ms            | How long with nothing heard before a peer is `unsteady`            |
 | `lostAfter`        | both                   | 30 000 ms          | How long with nothing heard before a peer is closed                |
 | `identity`         | `joinRoom`             |                    | The member's key, to be known by when it comes back                |
+| `version`          | `joinRoom`             | 1                  | What the link says of its host: pass `readRoomLink`'s on           |
 | `holdTimeout`      | `hostRoom`             | 10 000 ms          | How long a connection still being made keeps its place when full   |
 | `timeout`          | `joinRoom`             | 60 000 ms          | How long to look for the host before `RoomNotFound`                |
 | `signal`           | `joinRoom`             |                    | An `AbortSignal` to give up with                                   |
