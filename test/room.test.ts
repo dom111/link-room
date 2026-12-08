@@ -737,6 +737,39 @@ test('an offer signed as a member by somebody else, or for another connection, i
   room.close();
 });
 
+test("a member's offer sent again once its answer is forgotten is not taken for a new one", async () => {
+  const room = await hostRoom({
+      ...options('stale'),
+      maxPeers: 1,
+      onPeer: () => {},
+    }),
+    first = await joinRoom({
+      ...options('stale'),
+      secret: room.secret,
+      host: room.host,
+    }),
+    identity = await createMemberIdentity(),
+    offer = {
+      v: 1,
+      id: 'again',
+      sdp: 'somewhere',
+      features: ['control'],
+      member: await sign(identity, ['link-room member', 'again', 'somewhere']),
+    };
+
+  assert.equal((await put('stale', room.secret, offer)).refused, 'full');
+
+  // Enough other offers that the room no longer remembers what it said to that one.
+  for (let other = 0; other < 260; other++) {
+    await put('stale', room.secret, { v: 1, id: `other-${other}`, sdp: 'x' });
+  }
+
+  assert.equal((await put('stale', room.secret, offer)).refused, 'stale');
+
+  first.close();
+  room.close();
+});
+
 test('a page from the first release and one from this one still connect, each as the other expects', async () => {
   // An offer as the first release makes one: no features. The answer is signed as that release checks it, and
   //  says nothing of features.
