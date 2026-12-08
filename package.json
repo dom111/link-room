@@ -1,0 +1,33 @@
+{
+  "name": "link-room",
+  "version": "0.0.0",
+  "description": "Rooms between browsers over WebRTC data channels, joined by a link, with no server to run.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./transport": "./src/transport.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dom111/link-room.git"
+  },
+  "keywords": [
+    "webrtc",
+    "p2p",
+    "data-channel",
+    "rooms"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "bittorrent-tracker": "^11.2.1",
+    "typescript": "~5.9.3"
+  }
+}
