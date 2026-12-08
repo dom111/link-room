@@ -22,7 +22,7 @@ type Kind = (typeof KINDS)[number];
  * Where a room meets unless told otherwise: public trackers and public Nostr relays, which are two kinds of service
  * run by different people, so that one kind being down or filtered out doesn't stop a room being found.
  */
-export const publicRendezvous: string[] = [
+export const publicRendezvous: readonly string[] = [
   ...publicTrackers,
   ...publicNostrRelays.map((url) => `nostr+${url}`),
 ];
@@ -38,7 +38,7 @@ export type RendezvousOptions = {
 
 /** A signaller that meets at every address given, each written as above. */
 export const signallerFor = (
-  addresses: string[] = publicRendezvous,
+  addresses: readonly string[] = publicRendezvous,
   options: RendezvousOptions = {}
 ): Signaller => {
   const urls: { [kind in Kind]: string[] } = {

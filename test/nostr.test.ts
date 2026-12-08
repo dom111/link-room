@@ -1,7 +1,14 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NostrSignaller } from '../src/index.ts';
-import { ask, relay, topicFor, wait } from './support/servers.ts';
+import {
+  ask,
+  relay,
+  standing,
+  topicFor,
+  until,
+  wait,
+} from './support/servers.ts';
 import type { Running } from './support/servers.ts';
 
 // A relay run here that checks ids and signatures as a real one does, so a mistake in signing fails here too.
@@ -106,12 +113,43 @@ test('a relay that is down is a warning, the count says so, and another is used'
     counts: string[] = [],
     host = signaller.listen(topic, async () => 'still here', {
       onWarning: (error) => warnings.push(error.message),
-      onStatus: ({ reachable, total }) => counts.push(`${reachable}/${total}`),
+      onStatus: (status) => counts.push(standing(status)),
     });
 
   assert.equal(await ask(signaller, topic, 'anyone?'), 'still here');
   assert.ok(warnings.some((warning) => warning.includes('127.0.0.1:1')));
-  assert.deepEqual(counts, ['1/2']);
+  await until(() => counts.at(-1) === '1 up, 1 failing, of 2');
+  // Told where things stood at the start, before anything had connected.
+  assert.equal(counts[0], '0 up, 0 failing, of 2');
 
   host.close();
+});
+
+test("a relay that takes the host's answers and passes none on does not stop a join through another", async () => {
+  const swallows = await relay({
+      drops: ({ content }) => content.includes('"answer"'),
+    }),
+    topic = topicFor(),
+    // The one that swallows answers is first, so it is likely to be the one an offer comes by first.
+    signaller = new NostrSignaller([swallows.url, server.url], { retry: 100 }),
+    host = signaller.listen(topic, async () => 'by the other');
+
+  await wait(100);
+
+  assert.equal(await ask(signaller, topic, 'hello'), 'by the other');
+
+  host.close();
+  await swallows.close();
+});
+
+test("a relay that sends a made-up event under a real one's id does not keep the real one out", async () => {
+  const forger = await relay({ forges: true }),
+    topic = topicFor(),
+    signaller = new NostrSignaller([forger.url], { retry: 100 }),
+    host = signaller.listen(topic, async (offer) => `real ${offer}`);
+
+  assert.equal(await ask(signaller, topic, 'offer'), 'real offer');
+
+  host.close();
+  await forger.close();
 });

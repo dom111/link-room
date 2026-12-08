@@ -34,7 +34,7 @@ type TrackerMessage = {
  * Public trackers, as WebTorrent's `create-torrent` and Trystero list them. Nobody promises they stay up, so a room
  * is announced on all of them and found through any.
  */
-export const publicTrackers: string[] = [
+export const publicTrackers: readonly string[] = [
   'wss://tracker.openwebtorrent.com',
   'wss://tracker.webtorrent.dev',
 ];
@@ -56,14 +56,14 @@ const binary = (bytes: Uint8Array): string =>
   randomId = (): string => binary(crypto.getRandomValues(new Uint8Array(20)));
 
 export class TrackerSignaller implements Signaller {
-  #urls: string[];
+  #urls: readonly string[];
   #copies: number;
   #retry: number;
   #reconnect: number;
   #WebSocket: WebSocketConstructor;
 
   constructor(
-    urls: string[],
+    urls: readonly string[],
     {
       copies = 5,
       retry = 5000,
@@ -171,16 +171,15 @@ export class TrackerSignaller implements Signaller {
       this.#urls,
       { WebSocket: this.#WebSocket, reconnect: this.#reconnect },
       events,
-      (url) => {
-        let timer: ReturnType<typeof setTimeout> | undefined,
-          post: (data: string) => void = () => {};
+      (url, wire) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
 
         // A name of its own for each socket: a tracker that hears the old one close after the new one has announced
         //  would otherwise take the room off its list.
         const peerId = randomId(),
           { every, announce, message } = role(
             (fields) =>
-              post(
+              wire.send(
                 JSON.stringify({
                   action: 'announce',
                   info_hash: infoHash,
@@ -203,8 +202,8 @@ export class TrackerSignaller implements Signaller {
           };
 
         return {
-          open: (send): void => {
-            post = send;
+          open: (): void => {
+            wire.up();
             announce(true);
             again();
           },

@@ -11,9 +11,9 @@ import type {
  * expects.
  */
 export class CombinedSignaller implements Signaller {
-  #signallers: Signaller[];
+  #signallers: readonly Signaller[];
 
-  constructor(signallers: Signaller[]) {
+  constructor(signallers: readonly Signaller[]) {
     if (signallers.length === 0) {
       throw new TypeError('A combined signaller needs at least one signaller.');
     }
@@ -48,24 +48,40 @@ export class CombinedSignaller implements Signaller {
     start: (signaller: Signaller, events: SignallerEvents) => SignallingSession
   ): SignallingSession {
     const counts = new Map<Signaller, SignallerStatus>(),
-      sessions = this.#signallers.map((signaller) =>
-        start(signaller, {
-          onWarning,
-          onStatus: (status) => {
-            counts.set(signaller, status);
+      tell = (): void =>
+        onStatus?.(
+          [...counts.values()].reduce(
+            (sum, { reachable, failing, total }) => ({
+              reachable: sum.reachable + reachable,
+              failing: sum.failing + failing,
+              total: sum.total + total,
+            }),
+            { reachable: 0, failing: 0, total: 0 }
+          )
+        );
 
-            onStatus?.(
-              [...counts.values()].reduce(
-                (sum, { reachable, total }) => ({
-                  reachable: sum.reachable + reachable,
-                  total: sum.total + total,
-                }),
-                { reachable: 0, total: 0 }
-              )
-            );
-          },
-        })
-      );
+    // Each says where it stands as it starts, so nothing is passed on until all have: a count of some of them
+    //  would look like the whole.
+    let started = false;
+
+    const sessions = this.#signallers.map((signaller) =>
+      start(signaller, {
+        onWarning,
+        onStatus: (status) => {
+          counts.set(signaller, status);
+
+          if (started) {
+            tell();
+          }
+        },
+      })
+    );
+
+    started = true;
+
+    if (counts.size) {
+      tell();
+    }
 
     return { close: () => sessions.forEach((session) => session.close()) };
   }

@@ -12,7 +12,6 @@ import {
 } from './link.ts';
 import type { HostIdentity, Signed } from './link.ts';
 import type { Signaller, SignallerStatus } from './signalling/Signaller.ts';
-import { signallerFor } from './signalling/rendezvous.ts';
 
 // A room: one host, and the peers that have joined it, each on a data channel of its own to the host (a star).
 //
@@ -38,8 +37,8 @@ export const defaultRtcConfiguration: RTCConfiguration = {
 export type RoomOptions = {
   /** Keeps this application's rooms apart from any other's: the same on the host and on those who join. */
   appId: string;
-  /** How the two sides find each other. Left out, it is the public meeting places (`publicRendezvous`). */
-  signaller?: Signaller;
+  /** How the two sides find each other: `signallerFor()` for the public meeting places. */
+  signaller: Signaller;
   /** Passed to each `RTCPeerConnection`: `iceServers` is where STUN and TURN servers are named. */
   rtcConfiguration?: RTCConfiguration;
   codec?: Codec;
@@ -49,8 +48,8 @@ export type RoomOptions = {
   connectTimeout?: number;
   onWarning?: (error: Error) => void;
   /**
-   * Called when the number of meeting places the signaller is connected to changes. With none reachable, nobody new
-   * can find the room, though whoever is already connected stays so.
+   * Called as the room starts to listen or to look, and whenever how the signaller's meeting places stand changes.
+   * With all of them failing, nobody new can find the room, though whoever is already connected stays so.
    */
   onStatus?: (status: SignallerStatus) => void;
   /** An `RTCPeerConnection` to use in place of the global one. */
@@ -305,7 +304,7 @@ const opened = (
 /** Opens a room and listens for peers until it is closed. With no `secret`, a new one is made. */
 export const hostRoom = async ({
   appId,
-  signaller = signallerFor(),
+  signaller,
   secret = createRoomSecret(),
   identity,
   maxPeers = Infinity,
@@ -510,7 +509,7 @@ export type JoinState = 'finding' | 'connecting' | 'connected';
  */
 export const joinRoom = async ({
   appId,
-  signaller = signallerFor(),
+  signaller,
   secret,
   host,
   timeout = 60_000,

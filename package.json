@@ -1,8 +1,10 @@
 {
   "name": "link-room",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Rooms between browsers over WebRTC data channels, joined by a link, with no server to run.",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -16,8 +18,9 @@
   "files": [
     "dist"
   ],
+  "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.ts\"",
     "prepare": "npm run build",
@@ -36,6 +39,9 @@
     "rooms"
   ],
   "license": "MIT",
+  "dependencies": {
+    "@noble/secp256k1": "^3.3.0"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/ws": "^8.18.2",
@@ -44,12 +50,5 @@
     "prettier": "^3.10.2",
     "typescript": "~5.9.3",
     "ws": "^8.23.1"
-  },
-  "dependencies": {
-    "@noble/secp256k1": "^3.3.0"
-  },
-  "sideEffects": false,
-  "engines": {
-    "node": ">=22"
   }
 }

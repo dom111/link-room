@@ -14,6 +14,8 @@ import type { WebSocketConstructor } from './sockets.ts';
 // where the host publishes the answer. Anyone can run a broker, and some are open to the public for trying things
 // out.
 //
+// Topics are `link-room/1/<the room's topic>`, where the number is this wire format's version.
+//
 // Only what that takes is written here: connect, subscribe, publish and ping, all at quality of service 0, which is
 // "at most once" and all that an offer said again every few seconds needs.
 
@@ -21,7 +23,7 @@ import type { WebSocketConstructor } from './sockets.ts';
  * Brokers that are open to anyone. Their owners offer them for testing and promise nothing, so they are not among
  * the defaults: name them, or a broker of your own, to use them.
  */
-export const publicMqttBrokers: string[] = [
+export const publicMqttBrokers: readonly string[] = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
   'wss://test.mosquitto.org:8081/mqtt',
@@ -90,14 +92,25 @@ const CONNECT = 0x10,
     return join([type], size, body);
   };
 
+type Login = { username: string; password: string };
+
+type Content = { from?: unknown; offer?: unknown; answer?: unknown };
+
+type Publish = (topic: string, payload: string) => void;
+
+const NAME = /^[0-9a-f]{16}$/,
+  topicOf = (topic: Uint8Array): string => `link-room/1/${hex(topic)}`;
+
 export class MqttSignaller implements Signaller {
-  #urls: string[];
+  // Each broker's address as a socket will take it, and the name and password that were in it, which are for the
+  //  broker and not for the socket.
+  #logins: Map<string, Login>;
   #retry: number;
   #reconnect: number;
   #WebSocket: WebSocketConstructor;
 
   constructor(
-    urls: string[],
+    urls: readonly string[],
     {
       retry = 5000,
       reconnect = 1000,
@@ -108,7 +121,32 @@ export class MqttSignaller implements Signaller {
       throw new TypeError('An MQTT signaller needs at least one broker.');
     }
 
-    this.#urls = urls;
+    this.#logins = new Map(
+      urls.map((address) => {
+        let url: URL;
+
+        try {
+          url = new URL(address);
+        } catch {
+          throw new TypeError(`"${address}" isn't a broker's address.`);
+        }
+
+        const login = {
+          username: decodeURIComponent(url.username),
+          password: decodeURIComponent(url.password),
+        };
+
+        // MQTT has no password without a name.
+        if (login.password && !login.username) {
+          throw new TypeError(`"${address}" has a password and no name.`);
+        }
+
+        url.username = '';
+        url.password = '';
+
+        return [url.href, login];
+      })
+    );
     this.#retry = retry;
     this.#reconnect = reconnect;
     this.#WebSocket = WebSocketClass;
@@ -119,7 +157,7 @@ export class MqttSignaller implements Signaller {
     onOffer: (offer: string) => Promise<string | null>,
     events: SignallerEvents = {}
   ): SignallingSession {
-    const room = `link-room/${hex(topic)}`;
+    const room = topicOf(topic);
 
     return this.#session(room, events, () => ({
       ready: () => {},
@@ -127,7 +165,7 @@ export class MqttSignaller implements Signaller {
         // The name becomes part of a topic, so it is held to what a joiner here would make up.
         if (
           typeof from !== 'string' ||
-          !/^[0-9a-f]{16}$/.test(from) ||
+          !NAME.test(from) ||
           typeof offer !== 'string'
         ) {
           return;
@@ -152,7 +190,7 @@ export class MqttSignaller implements Signaller {
     onAnswer: (answer: string) => void,
     events: SignallerEvents = {}
   ): SignallingSession {
-    const room = `link-room/${hex(topic)}`,
+    const room = topicOf(topic),
       from = hex(crypto.getRandomValues(new Uint8Array(8))),
       said = JSON.stringify({ from, offer });
 
@@ -162,6 +200,7 @@ export class MqttSignaller implements Signaller {
       return {
         ready: (publish) => {
           // Nobody may be listening yet, and a broker doesn't keep these, so the offer is said again until closed.
+          clearInterval(timer);
           publish(room, said);
           timer = setInterval(() => publish(room, said), this.#retry);
         },
@@ -181,32 +220,13 @@ export class MqttSignaller implements Signaller {
     events: SignallerEvents,
     role: () => {
       /** The subscription is in place. */
-      ready(publish: (topic: string, payload: string) => void): void;
-      message(
-        content: { from?: unknown; offer?: unknown; answer?: unknown },
-        publish: (topic: string, payload: string) => void
-      ): void;
+      ready(publish: Publish): void;
+      message(content: Content, publish: Publish): void;
       closed(): void;
     }
   ): SignallingSession {
-    // A name and password in an address are for the broker, not for the socket, which won't take them.
-    const logins = new Map(
-      this.#urls.map((address) => {
-        const url = new URL(address),
-          login = {
-            username: decodeURIComponent(url.username),
-            password: decodeURIComponent(url.password),
-          };
-
-        url.username = '';
-        url.password = '';
-
-        return [url.href, login];
-      })
-    );
-
     return keepOpen(
-      [...logins.keys()],
+      [...this.#logins.keys()],
       {
         WebSocket: this.#WebSocket,
         reconnect: this.#reconnect,
@@ -214,17 +234,25 @@ export class MqttSignaller implements Signaller {
         binary: true,
       },
       events,
-      (url) => {
+      (url, wire) => {
         const { ready, message, closed } = role(),
-          { username, password } = logins.get(url)!;
+          { username, password } = this.#logins.get(url)!,
+          publish: Publish = (topic, payload) =>
+            wire.send(packet(PUBLISH, text(topic), encoder.encode(payload))),
+          // A broker that says no is left, and tried again later like one that dropped.
+          refuse = (what: string): void => {
+            events.onWarning?.(new Error(`${url} refused ${what}.`));
+            wire.drop();
+          };
 
         let ping: ReturnType<typeof setInterval> | undefined,
           // Packets needn't line up with the socket's messages, so what has arrived is kept until a whole one has.
-          pending: Uint8Array = new Uint8Array(0);
+          pending: Uint8Array = new Uint8Array(0),
+          gone = false;
 
         return {
-          open: (send): void => {
-            send(
+          open: (): void => {
+            wire.send(
               packet(
                 CONNECT,
                 text('MQTT'),
@@ -236,30 +264,26 @@ export class MqttSignaller implements Signaller {
                   KEEP_ALIVE >> 8,
                   KEEP_ALIVE & 0xff,
                 ],
-                text(
-                  `link-room-${hex(crypto.getRandomValues(new Uint8Array(8)))}`
-                ),
+                // A client's name, which a broker need only take if it is 23 letters and digits or fewer.
+                text(`lr${hex(crypto.getRandomValues(new Uint8Array(10)))}`),
                 username ? text(username) : [],
                 password ? text(password) : []
               )
             );
 
             ping = setInterval(
-              () => send(packet(PINGREQ)),
+              () => wire.send(packet(PINGREQ)),
               (KEEP_ALIVE / 2) * 1000
             );
           },
-          message: (data, send): void => {
+          message: (data): void => {
             if (!(data instanceof ArrayBuffer)) {
               return;
             }
 
             pending = join(pending, new Uint8Array(data));
 
-            const publish = (topic: string, payload: string): void =>
-              send(packet(PUBLISH, text(topic), encoder.encode(payload)));
-
-            for (;;) {
+            while (!gone) {
               // The length of the rest, which is up to four bytes after the type.
               let length = 0,
                 at = 1,
@@ -277,6 +301,8 @@ export class MqttSignaller implements Signaller {
               }
 
               if (length > LONGEST || (!whole && at > 4)) {
+                pending = new Uint8Array(0);
+
                 throw new Error(`${url} sent a packet that makes no sense.`);
               }
 
@@ -292,24 +318,17 @@ export class MqttSignaller implements Signaller {
 
               if (type === CONNACK) {
                 if (body[1] !== 0) {
-                  events.onWarning?.(
-                    new Error(`${url} refused the connection (${body[1]}).`)
-                  );
-
-                  continue;
+                  return refuse(`the connection (${body[1]})`);
                 }
 
                 // Packet 1, one topic, quality of service 0.
-                send(packet(SUBSCRIBE, [0, 1], text(subscribed), [0]));
+                wire.send(packet(SUBSCRIBE, [0, 1], text(subscribed), [0]));
               } else if (type === SUBACK) {
                 if (body[2] === 0x80) {
-                  events.onWarning?.(
-                    new Error(`${url} refused the subscription.`)
-                  );
-
-                  continue;
+                  return refuse('the subscription');
                 }
 
+                wire.up();
                 ready(publish);
               } else if (type === PUBLISH) {
                 const size = (body[0]! << 8) | body[1]!,
@@ -339,6 +358,7 @@ export class MqttSignaller implements Signaller {
             }
           },
           closed: (): void => {
+            gone = true;
             clearInterval(ping);
             closed();
           },

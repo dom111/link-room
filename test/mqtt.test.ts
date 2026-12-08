@@ -1,7 +1,15 @@
 import { after, before, test } from 'node:test';
+import { WebSocketServer } from 'ws';
 import assert from 'node:assert/strict';
 import { MqttSignaller } from '../src/index.ts';
-import { ask, broker, topicFor, wait } from './support/servers.ts';
+import {
+  ask,
+  broker,
+  standing,
+  topicFor,
+  until,
+  wait,
+} from './support/servers.ts';
 import type { Running } from './support/servers.ts';
 
 // A real broker (Aedes), run here, so the packets written by hand are read by something that knows the protocol.
@@ -86,12 +94,68 @@ test('a broker that is down is a warning, the count says so, and another is used
     counts: string[] = [],
     host = signaller.listen(topic, async () => 'still here', {
       onWarning: (error) => warnings.push(error.message),
-      onStatus: ({ reachable, total }) => counts.push(`${reachable}/${total}`),
+      onStatus: (status) => counts.push(standing(status)),
     });
 
   assert.equal(await ask(signaller, topic, 'anyone?'), 'still here');
   assert.ok(warnings.some((warning) => warning.includes('127.0.0.1:1')));
-  assert.deepEqual(counts, ['1/2']);
+  await until(() => counts.at(-1) === '1 up, 1 failing, of 2');
+  // Told where things stood at the start, before anything had connected.
+  assert.equal(counts[0], '0 up, 0 failing, of 2');
 
   host.close();
+});
+
+test('a broker that sends what is not MQTT, or says no, is left and counted as failing', async () => {
+  // One sends a packet whose length never ends, the other refuses the connection (CONNACK 5, not authorised).
+  for (const [reply, warning] of [
+    [[0x30, 0xff, 0xff, 0xff, 0xff], 'makes no sense'],
+    [[0x20, 0x02, 0x00, 0x05], 'refused the connection (5)'],
+  ] as const) {
+    const fake = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+
+    await new Promise((resolve) => fake.on('listening', resolve));
+
+    let connections = 0;
+
+    fake.on('connection', (socket) => {
+      connections++;
+      socket.on('message', () => socket.send(Uint8Array.from(reply)));
+    });
+
+    const warnings: string[] = [],
+      counts: string[] = [],
+      host = new MqttSignaller(
+        [`ws://127.0.0.1:${(fake.address() as { port: number }).port}`],
+        { reconnect: 60_000 }
+      ).listen(topicFor(), async () => null, {
+        onWarning: (error) => warnings.push(error.message),
+        onStatus: (status) => counts.push(standing(status)),
+      });
+
+    await until(() => counts.at(-1) === '0 up, 1 failing, of 1');
+
+    assert.ok(
+      warnings.some((text) => text.includes(warning)),
+      warnings.join()
+    );
+    // It was never counted as a meeting place, and wasn't asked again straight away.
+    assert.ok(!counts.some((count) => count.startsWith('1 up')));
+    assert.equal(connections, 1);
+
+    host.close();
+    fake.clients.forEach((client) => client.terminate());
+    await new Promise((resolve) => fake.close(resolve));
+  }
+});
+
+test('an address that is no address, or has a password and no name, is turned down at once', () => {
+  assert.throws(() => new MqttSignaller(['not an address']), TypeError);
+  assert.throws(
+    () => new MqttSignaller(['wss://:secret@broker.example']),
+    TypeError
+  );
+  assert.doesNotThrow(
+    () => new MqttSignaller(['wss://name:secret@broker.example'])
+  );
 });

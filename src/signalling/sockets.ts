@@ -5,19 +5,27 @@ import type {
 } from './Signaller.ts';
 
 // What the signallers that meet at a WebSocket server share: one socket to each address, kept open until closed,
-// reconnected with a growing wait when it drops, and a count of how many are open now.
+// reconnected with a growing wait when it drops, and a count of how many are of use now.
 
 export type WebSocketConstructor = new (
   url: string,
   protocols?: string | string[]
 ) => WebSocket;
 
+export type Wire = {
+  send(data: string | Uint8Array): void;
+  /** The server has taken what it was asked to: it counts as a meeting place from now. */
+  up(): void;
+  /** Gives the connection up, as after a refusal. It is tried again later, like one that dropped. */
+  drop(): void;
+};
+
 export type Line = {
   /** The socket is open: say what there is to say. */
-  open(send: (data: string | Uint8Array) => void): void;
-  /** Something arrived. */
-  message(data: unknown, send: (data: string | Uint8Array) => void): void;
-  /** The socket has gone, or the session has closed: stop any timers. */
+  open(): void;
+  /** Something arrived. Throwing gives the connection up. */
+  message(data: unknown): void;
+  /** The socket has gone, or the session has closed: stop any timers. May be called more than once. */
   closed(): void;
 };
 
@@ -29,8 +37,12 @@ export type SocketOptions = {
   binary?: boolean;
 };
 
+// How long a connection has to last before the next wait starts from the beginning again. A server that takes a
+//  connection and drops it straight away is otherwise asked again every second for good.
+const SETTLED = 30_000;
+
 export const keepOpen = (
-  urls: string[],
+  urls: readonly string[],
   {
     WebSocket: WebSocketClass,
     reconnect,
@@ -38,29 +50,55 @@ export const keepOpen = (
     binary = false,
   }: SocketOptions,
   { onWarning, onStatus }: SignallerEvents,
-  line: (url: string) => Line
+  line: (url: string, wire: Wire) => Line
 ): SignallingSession => {
   let closed = false,
-    reachable = 0;
+    reachable = 0,
+    failing = 0;
 
-  const status = (change: number): void => {
-      reachable += change;
-
+  const status = (): void => {
       // What closes because the session was closed is nobody's news.
-      if (closed) {
-        return;
+      if (!closed) {
+        onStatus?.({
+          reachable,
+          failing,
+          total: urls.length,
+        } satisfies SignallerStatus);
       }
-
-      onStatus?.({ reachable, total: urls.length } satisfies SignallerStatus);
     },
     closers = urls.map((url) => {
       let socket: WebSocket | null = null,
         timer: ReturnType<typeof setTimeout> | undefined,
+        settled: ReturnType<typeof setTimeout> | undefined,
         delay = reconnect,
         current: Line | null = null,
-        open = false;
+        // Whether this address is counted as reachable, or as failing. It is neither while first being tried.
+        counted: 'reachable' | 'failing' | null = null;
 
-      const retry = (): void => {
+      const count = (as: 'reachable' | 'failing'): void => {
+          if (counted === as) {
+            return;
+          }
+
+          if (counted === 'reachable') {
+            reachable--;
+          }
+
+          if (counted === 'failing') {
+            failing--;
+          }
+
+          counted = as;
+
+          if (as === 'reachable') {
+            reachable++;
+          } else {
+            failing++;
+          }
+
+          status();
+        },
+        retry = (): void => {
           clearTimeout(timer);
 
           timer = setTimeout(connect, delay);
@@ -80,6 +118,7 @@ export const keepOpen = (
                 : new WebSocketClass(url, protocols);
           } catch (error) {
             onWarning?.(error as Error);
+            count('failing');
             retry();
 
             return;
@@ -89,43 +128,59 @@ export const keepOpen = (
             mine.binaryType = 'arraybuffer';
           }
 
-          const each = line(url),
-            send = (data: string | Uint8Array): void => {
-              if (mine.readyState === 1) {
-                mine.send(data as string);
-              }
-            };
+          const live = (): boolean => !closed && socket === mine,
+            each = line(url, {
+              send: (data) => {
+                if (live() && mine.readyState === 1) {
+                  mine.send(data as string);
+                }
+              },
+              up: () => {
+                if (live() && mine.readyState === 1) {
+                  count('reachable');
+                }
+              },
+              drop: () => mine.close(),
+            });
 
           current = each;
 
           mine.onopen = (): void => {
-            delay = reconnect;
-            open = true;
-            status(1);
-            each.open(send);
+            if (!live()) {
+              return;
+            }
+
+            settled = setTimeout(() => {
+              delay = reconnect;
+            }, SETTLED);
+
+            each.open();
           };
 
           mine.onmessage = ({ data }: MessageEvent): void => {
+            if (!live()) {
+              return;
+            }
+
             try {
-              each.message(data, send);
+              each.message(data);
             } catch (error) {
+              // Whatever is on the other end isn't speaking the protocol, so nothing more from it is read.
               onWarning?.(error as Error);
+              mine.close();
             }
           };
 
           mine.onclose = (): void => {
+            clearTimeout(settled);
             each.closed();
 
-            if (open) {
-              open = false;
-              status(-1);
-            }
-
-            if (closed) {
+            if (closed || socket !== mine) {
               return;
             }
 
             onWarning?.(new Error(`Lost the connection to ${url}.`));
+            count('failing');
             retry();
           };
 
@@ -137,10 +192,14 @@ export const keepOpen = (
 
       return (): void => {
         clearTimeout(timer);
+        clearTimeout(settled);
         current?.closed();
         socket?.close();
       };
     });
+
+  // Where things stand before anything has connected, so that whoever is told has the whole count from the start.
+  status();
 
   return {
     close: (): void => {

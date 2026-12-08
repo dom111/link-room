@@ -11,12 +11,20 @@ It is written for browsers. It runs in Node too if you pass in an `RTCPeerConnec
 `node-datachannel`. The first game built on it is [js-shithead](https://github.com/dom111/js-shithead).
 
 ```ts
-import { hostRoom, joinRoom, readRoomLink, roomLink } from 'link-room';
+import {
+  hostRoom,
+  joinRoom,
+  readRoomLink,
+  roomLink,
+  signallerFor,
+} from 'link-room';
 import { Transport } from 'link-room/transport';
 
 // The host
 const room = await hostRoom({
   appId: 'my-game',
+  // The public meeting places. See "Where to meet".
+  signaller: signallerFor(),
   onPeer: (peer) => {
     const transport = new Transport(peer);
 
@@ -29,7 +37,12 @@ showToPlayer(roomLink(location.href, { secret: room.secret, host: room.host }));
 // Whoever opens the link
 const { secret, host: hostId } = readRoomLink(location.href)!,
   host = new Transport(
-    await joinRoom({ appId: 'my-game', secret, host: hostId })
+    await joinRoom({
+      appId: 'my-game',
+      secret,
+      host: hostId,
+      signaller: signallerFor(),
+    })
   );
 
 await host.request('hello', { name: 'Kit' }); // { welcome: 'Kit' }
@@ -88,10 +101,10 @@ so a list of them can be kept in a setting or put in a link:
 | `local`                          | Other pages of the same origin in the same browser, for trying it | `BroadcastChannelSignaller` |
 
 ```ts
-import { publicMqttBrokers, publicRendezvous, signallerFor } from 'link-room';
+import { publicMqttBrokers, signallerFor } from 'link-room';
 
 // The default: public trackers and public Nostr relays.
-signallerFor(publicRendezvous);
+signallerFor();
 
 // Your own choice, of any kinds.
 signallerFor([
@@ -106,9 +119,13 @@ there are several, and each passed an offer and its answer when the list was mad
 their owners open to anyone for testing: they work, and they aren't among the defaults because that is all their
 owners offer them for.
 
-A meeting place that can't be reached is an `onWarning` and no more. `onStatus` says how many are connected, as
-`{ reachable, total }`: with none, nobody new can find the room, though whoever is already in it stays connected,
-as a meeting place is only used to get connected.
+A meeting place that can't be reached is an `onWarning` and no more, and it is tried again with a growing wait.
+`onStatus` says how they all stand, as `{ reachable, failing, total }`, when a room starts to listen or a joiner to
+look, and at each change. With `failing` equal to `total`, nobody new can find the room. Whoever is already in it
+stays connected, as a meeting place is only used to get connected.
+
+`signallerFor()` brings in every kind. A page that wants one kind only can make that signaller itself, and a bundler
+then leaves the others out.
 
 None of them is trusted with anything. They see a topic derived from the link's secret and messages sealed with its
 key, and the addresses of whoever connects to them.

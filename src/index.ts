@@ -9,3 +9,4 @@ export * from './signalling/NostrSignaller.ts';
 export * from './signalling/MqttSignaller.ts';
 export * from './signalling/CombinedSignaller.ts';
 export * from './signalling/rendezvous.ts';
+export type { WebSocketConstructor } from './signalling/sockets.ts';

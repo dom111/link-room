@@ -8,7 +8,15 @@ import {
   publicRendezvous,
   signallerFor,
 } from '../src/index.ts';
-import { ask, broker, relay, topicFor, tracker } from './support/servers.ts';
+import {
+  ask,
+  broker,
+  relay,
+  standing,
+  topicFor,
+  tracker,
+  until,
+} from './support/servers.ts';
 import type { Running } from './support/servers.ts';
 
 // One of each kind of meeting place, run here.
@@ -79,18 +87,9 @@ test('a host and a joiner meet through whichever kind they both name', async () 
   }
 });
 
-test('the count is of every meeting place of every kind, and falls when one goes', async () => {
+test('the count is of every meeting place of every kind, from the start, and follows one that goes', async () => {
   const gone = await relay(),
     counts: string[] = [],
-    settled = (count: string): Promise<void> =>
-      new Promise((resolve) => {
-        const check = setInterval(() => {
-          if (counts.at(-1) === count) {
-            clearInterval(check);
-            resolve();
-          }
-        }, 10);
-      }),
     host = signallerFor(
       [
         trackers.url,
@@ -100,12 +99,32 @@ test('the count is of every meeting place of every kind, and falls when one goes
       ],
       { reconnect: 60_000 }
     ).listen(topicFor(), async () => null, {
-      onStatus: ({ reachable, total }) => counts.push(`${reachable}/${total}`),
+      onStatus: (status) => counts.push(standing(status)),
     });
 
-  await settled('3/4');
+  // All four are counted before any has connected, not only those of the first kind to report.
+  assert.equal(counts[0], '0 up, 0 failing, of 4');
+  assert.ok(counts.every((count) => count.endsWith('of 4')));
+
+  await until(() => counts.at(-1) === '3 up, 1 failing, of 4');
   await gone.close();
-  await settled('2/4');
+  await until(() => counts.at(-1) === '2 up, 2 failing, of 4');
+
+  host.close();
+});
+
+test('with nowhere to meet, the count says that all are failing', async () => {
+  const counts: string[] = [],
+    host = signallerFor(
+      ['ws://127.0.0.1:1', 'nostr+ws://127.0.0.1:1', 'mqtt+ws://127.0.0.1:1'],
+      {
+        reconnect: 60_000,
+      }
+    ).listen(topicFor(), async () => null, {
+      onStatus: (status) => counts.push(standing(status)),
+    });
+
+  await until(() => counts.at(-1) === '0 up, 3 failing, of 3');
 
   host.close();
 });

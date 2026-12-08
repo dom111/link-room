@@ -42,7 +42,15 @@ export const tracker = async (): Promise<Running> => {
  * A Nostr relay as far as NIP-01 goes for events that aren't kept: it checks each event's id and signature as a real
  * relay does, turns away one it has seen, and passes the rest to the subscriptions whose filter they fit.
  */
-export const relay = async (): Promise<Running & { events: number }> => {
+export const relay = async ({
+  drops = () => false,
+  forges = false,
+}: {
+  /** Events it says it has taken and passes to nobody. */
+  drops?: (event: { content: string }) => boolean;
+  /** Whether it sends a made-up event under each real one's id first. */
+  forges?: boolean;
+} = {}): Promise<Running & { events: number }> => {
   const server = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
     subscriptions = new Map<WebSocket, Map<string, any>>(),
     seen = new Set<string>(),
@@ -115,6 +123,10 @@ export const relay = async (): Promise<Running & { events: number }> => {
       running.events++;
       socket.send(JSON.stringify(['OK', id, true, '']));
 
+      if (drops(event)) {
+        return;
+      }
+
       subscriptions.forEach((filters, client) =>
         filters.forEach((filter, name) => {
           const fits =
@@ -129,6 +141,16 @@ export const relay = async (): Promise<Running & { events: number }> => {
                     (values as string[]).includes(value!)
                 )
               );
+
+          if (fits && forges) {
+            client.send(
+              JSON.stringify([
+                'EVENT',
+                name,
+                { ...event, content: '{"made":"up"}' },
+              ])
+            );
+          }
 
           if (fits) {
             client.send(JSON.stringify(['EVENT', name, event]));
@@ -183,3 +205,20 @@ export const ask = (
 
 export const wait = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+/** Waits until `check` is true. */
+export const until = async (check: () => boolean): Promise<void> => {
+  while (!check()) {
+    await wait(10);
+  }
+};
+
+export const standing = ({
+  reachable,
+  failing,
+  total,
+}: {
+  reachable: number;
+  failing: number;
+  total: number;
+}): string => `${reachable} up, ${failing} failing, of ${total}`;
