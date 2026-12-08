@@ -29,7 +29,12 @@ export class BroadcastChannelSignaller implements Signaller {
   ): SignallingSession {
     const channel = new BroadcastChannel(`link-room:${hex(topic)}`);
 
-    onStatus?.({ reachable: 1, failing: 0, total: 1 });
+    onStatus?.({
+      reachable: 1,
+      failing: 0,
+      total: 1,
+      places: [{ address: 'local', state: 'reachable' }],
+    });
 
     let closed = false;
 
@@ -80,7 +85,12 @@ export class BroadcastChannelSignaller implements Signaller {
     };
 
     post();
-    onStatus?.({ reachable: 1, failing: 0, total: 1 });
+    onStatus?.({
+      reachable: 1,
+      failing: 0,
+      total: 1,
+      places: [{ address: 'local', state: 'reachable' }],
+    });
 
     return {
       close: () => {

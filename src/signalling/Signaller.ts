@@ -9,15 +9,23 @@ export type SignallingSession = {
   close(): void;
 };
 
+/** One meeting place, as `signallerFor` would be given it, and how it stands. */
+export type MeetingPlace = {
+  address: string;
+  /** `trying` until it has first connected or failed, and `failing` while it is being tried again. */
+  state: 'trying' | 'reachable' | 'failing';
+};
+
 /**
  * How a signaller's meeting places stand. `reachable` are connected, `failing` could not be reached or have dropped
  * and are being tried again, and the rest of `total` are being tried for the first time. With `failing` equal to
- * `total`, nobody new can find the room.
+ * `total`, nobody new can find the room. `places` has each of them by its address.
  */
 export type SignallerStatus = {
   reachable: number;
   failing: number;
   total: number;
+  places: MeetingPlace[];
 };
 
 export type SignallerEvents = {

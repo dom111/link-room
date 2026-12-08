@@ -231,6 +231,7 @@ export class MqttSignaller implements Signaller {
         reconnect: this.#reconnect,
         protocols: 'mqtt',
         binary: true,
+        prefix: 'mqtt+',
       },
       events,
       (url, wire) => {

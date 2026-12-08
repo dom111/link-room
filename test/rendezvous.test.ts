@@ -90,6 +90,7 @@ test('a host and a joiner meet through whichever kind they both name', async () 
 test('the count is of every meeting place of every kind, from the start, and follows one that goes', async () => {
   const gone = await relay(),
     counts: string[] = [],
+    places: { address: string; state: string }[][] = [],
     host = signallerFor(
       [
         trackers.url,
@@ -99,7 +100,10 @@ test('the count is of every meeting place of every kind, from the start, and fol
       ],
       { reconnect: 60_000 }
     ).listen(topicFor(), async () => null, {
-      onStatus: (status) => counts.push(standing(status)),
+      onStatus: (status) => {
+        counts.push(standing(status));
+        places.push(status.places);
+      },
     });
 
   // All four are counted before any has connected, not only those of the first kind to report.
@@ -107,6 +111,16 @@ test('the count is of every meeting place of every kind, from the start, and fol
   assert.ok(counts.every((count) => count.endsWith('of 4')));
 
   await until(() => counts.at(-1) === '3 up, 1 failing, of 4');
+
+  // And each by its address, as it would be given to `signallerFor`.
+  assert.deepEqual(places.at(-1), [
+    { address: trackers.url, state: 'reachable' },
+    { address: 'ws://127.0.0.1:1', state: 'failing' },
+    { address: `nostr+${gone.url}`, state: 'reachable' },
+    { address: `mqtt+${brokers.url}/`, state: 'reachable' },
+  ]);
+  assert.ok(places[0].every(({ state }) => state === 'trying'));
+
   await gone.close();
   await until(() => counts.at(-1) === '2 up, 2 failing, of 4');
 
